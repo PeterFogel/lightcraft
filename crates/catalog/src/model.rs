@@ -453,6 +453,15 @@ pub struct Analysis {
     /// Focus of the whole frame, kept beside a subject score (`None` when `sharpness` is it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<f32>,
+    /// Eyes-open 0..1 when faces were measured (landmark contrast heuristic). Absent when no faces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eyes_open: Option<f32>,
+    /// Aesthetic 1..10 (classical heuristic, not a trained model).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aesthetic: Option<f32>,
+    /// Combined 0..1 cull score from classical measures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cull_score: Option<f32>,
 }
 
 /// What assisted culling's focus score was measured on.

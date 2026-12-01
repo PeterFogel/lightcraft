@@ -4,7 +4,7 @@
 //! subject where one is known (face and pet regions, else the camera's focus point), else on the
 //! frame. Scores are kept on the photos (rules / smart albums: `sharpness`, `bestOfGroup`).
 
-use lightcraft_catalog::{Analysis, Flag, FocusOn, Op, PhotoId};
+use lightcraft_catalog::{Analysis, Flag, FocusOn, Op, Photo, PhotoId};
 use lightcraft_geom::Rect;
 use lightcraft_raster::Rgb32f;
 use serde_json::{Value, json};
@@ -98,6 +98,34 @@ fn subject_focus(s: &mut Session, id: PhotoId, thumb: &Rgb32f, boxes: &[Rect]) -
     preview.as_deref().and_then(|pv| on(pv).map(|v| (v, true))).or_else(|| on(thumb).map(|v| (v, false)))
 }
 
+/// Eyes-open from YuNet landmarks when the detector is installed; otherwise a weak guess from a
+/// stored face box. `None` when neither is available (the field is skipped, not stored as 0).
+fn eyes_open_for(src: &Rgb32f, detector: Option<&lightcraft_faces::yunet::Detector>, photo: Option<&Photo>) -> Option<f32> {
+    if let Some(det) = detector {
+        let rgb: Vec<u8> = src
+            .data
+            .iter()
+            .flat_map(|c| {
+                [0, 1, 2]
+                    .map(|i| (lightcraft_color::transfer::linear_to_srgb(c.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0)) * 255.0).round() as u8)
+            })
+            .collect();
+        if let Ok(faces) = det.detect(&rgb, src.width, src.height, &lightcraft_faces::yunet::Options::default())
+            && let Some(first) = faces.first()
+        {
+            return lightcraft_pipeline::cull::eyes_open(src, &first.landmarks);
+        }
+    }
+    let r = photo.and_then(|p| p.meta.regions.iter().find(|r| r.kind == lightcraft_meta::RegionKind::Face))?;
+    let (x0, y0, x1, y1) = (r.rect.x0 as f32, r.rect.y0 as f32, r.rect.x1 as f32, r.rect.y1 as f32);
+    let w = (x1 - x0).abs();
+    let h = (y1 - y0).abs();
+    if !w.is_finite() || !h.is_finite() || w < 0.02 || h < 0.02 {
+        return None;
+    }
+    lightcraft_pipeline::cull::eyes_open(src, &[(x0 + 0.3 * w, y0 + 0.32 * h), (x0 + 0.7 * w, y0 + 0.32 * h)])
+}
+
 /// What one photo measured to.
 struct Row {
     id: PhotoId,
@@ -112,6 +140,8 @@ struct Row {
     focus_on: FocusOn,
     clip: f32,
     sig: [f32; 64],
+    eyes: Option<f32>,
+    aesthetic: f32,
 }
 
 fn analyze(s: &mut Session, p: &Value) -> Result<Value> {
@@ -132,6 +162,7 @@ fn analyze(s: &mut Session, p: &Value) -> Result<Value> {
     let reset = flag_param("resetBursts")?;
     // measure (thumbnail-level sources: fast, and enough for focus at 512 px; a small subject is
     // measured on the preview)
+    let detector = super::face_detect::detector(s).ok();
     let mut rows: Vec<Row> = Vec::new();
     let mut failed = Vec::new();
     for id in ids {
@@ -159,6 +190,8 @@ fn analyze(s: &mut Session, p: &Value) -> Result<Value> {
                     focus_on,
                     clip: cull::clipped(&src),
                     sig: cull::signature(&src),
+                    eyes: eyes_open_for(&src, detector.as_deref(), s.catalog.photo(id).map(|p| p.as_ref())),
+                    aesthetic: cull::aesthetic(&src),
                 });
             }
             Err(e) => failed.push(json!([id.0, e])),
@@ -217,14 +250,17 @@ fn analyze(s: &mut Session, p: &Value) -> Result<Value> {
     for (i, r) in rows.iter().enumerate() {
         let (id, sharp, clip) = (&r.id, &r.sharp, &r.clip);
         let (subject, focus_on, frame) = (r.subject, r.focus_on, r.subject.map(|_| r.frame));
-        let analysis = match kept[i] {
-            Some(k) => Analysis { sharpness: *sharp, clipped: *clip, subject, focus_on, frame, ..k },
+        let (eyes_open, aesthetic) = (r.eyes, Some(r.aesthetic));
+        let mut analysis = match kept[i] {
+            Some(k) => Analysis { sharpness: *sharp, clipped: *clip, subject, focus_on, frame, eyes_open, aesthetic, ..k },
             None => {
                 let g = group_of[i];
                 let is_best = g.is_some_and(|g| best.get(&g).is_some_and(|b| b.0 == i));
-                Analysis { sharpness: *sharp, clipped: *clip, group: g, best: is_best, rank: None, subject, focus_on, frame }
+                Analysis { sharpness: *sharp, clipped: *clip, group: g, best: is_best, rank: None, subject, focus_on, frame, eyes_open, aesthetic, cull_score: None }
             }
         };
+        let score = lightcraft_pipeline::cull::cull_score(*sharp, *clip, analysis.best, analysis.group.is_some(), r.eyes, r.aesthetic);
+        analysis.cull_score = Some(score);
         let (g, is_best) = (analysis.group, analysis.best);
         ops.push(Op::SetAnalysis { id: *id, analysis: Some(analysis) });
         let flag = s.catalog.photo(*id).map(|p| p.flag).unwrap_or_default();
@@ -247,6 +283,9 @@ fn analyze(s: &mut Session, p: &Value) -> Result<Value> {
             "group": g,
             "best": is_best,
             "byHand": kept[i].is_some(),
+            "eyesOpen": r.eyes,
+            "aesthetic": one(r.aesthetic),
+            "cullScore": (score * 1000.0).round() / 1000.0,
         }));
     }
     let mut stacks = 0;
