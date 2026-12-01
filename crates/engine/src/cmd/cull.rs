@@ -144,22 +144,9 @@ struct Row {
     aesthetic: f32,
 }
 
-fn analyze(s: &mut Session, p: &Value) -> Result<Value> {
-    let ids: Vec<PhotoId> = if p.get("ids").is_some() || s.selection.ids.len() > 1 { s.targets(p)? } else { s.visible_cloned() };
-    // a photo listed twice is one photo, not a burst of two look-alikes (first occurrence kept)
-    let mut seen = std::collections::HashSet::new();
-    let ids: Vec<PhotoId> = ids.into_iter().filter(|id| seen.insert(*id)).collect();
-    let reject_below = p.get("rejectBelow").and_then(Value::as_f64).map(|v| v as f32);
-    let pick_best = p.get("pickBest").and_then(Value::as_bool).unwrap_or(false);
-    let (gap, same) = burst_params(p)?;
-    let flag_param = |key: &str| -> Result<bool> {
-        match p.get(key) {
-            None | Some(Value::Null) => Ok(false),
-            Some(v) => v.as_bool().ok_or_else(|| super::bad("photo.analyze", format!("`{key}` must be true or false"))),
-        }
-    };
-    let stack_groups = flag_param("stackGroups")?;
-    let reset = flag_param("resetBursts")?;
+/// Measures each photo once (focus on the subject and the whole frame, clipping, look, eyes,
+/// aesthetic); photos whose source can't be read are listed as `[id, error]`.
+fn measure(s: &mut Session, ids: Vec<PhotoId>) -> (Vec<Row>, Vec<Value>) {
     // measure (thumbnail-level sources: fast, and enough for focus at 512 px; a small subject is
     // measured on the preview)
     let detector = super::face_detect::detector(s).ok();
@@ -197,6 +184,26 @@ fn analyze(s: &mut Session, p: &Value) -> Result<Value> {
             Err(e) => failed.push(json!([id.0, e])),
         }
     }
+    (rows, failed)
+}
+
+fn analyze(s: &mut Session, p: &Value) -> Result<Value> {
+    let ids: Vec<PhotoId> = if p.get("ids").is_some() || s.selection.ids.len() > 1 { s.targets(p)? } else { s.visible_cloned() };
+    // a photo listed twice is one photo, not a burst of two look-alikes (first occurrence kept)
+    let mut seen = std::collections::HashSet::new();
+    let ids: Vec<PhotoId> = ids.into_iter().filter(|id| seen.insert(*id)).collect();
+    let reject_below = p.get("rejectBelow").and_then(Value::as_f64).map(|v| v as f32);
+    let pick_best = p.get("pickBest").and_then(Value::as_bool).unwrap_or(false);
+    let (gap, same) = burst_params(p)?;
+    let flag_param = |key: &str| -> Result<bool> {
+        match p.get(key) {
+            None | Some(Value::Null) => Ok(false),
+            Some(v) => v.as_bool().ok_or_else(|| super::bad("photo.analyze", format!("`{key}` must be true or false"))),
+        }
+    };
+    let stack_groups = flag_param("stackGroups")?;
+    let reset = flag_param("resetBursts")?;
+    let (mut rows, failed) = measure(s, ids);
     // bursts: consecutive (by capture time) look-alike shots
     rows.sort_by_key(|r| (r.time.unwrap_or(i64::MAX), r.id));
     // A photo whose burst was arranged by hand keeps it (burst, place, pick): only its scores

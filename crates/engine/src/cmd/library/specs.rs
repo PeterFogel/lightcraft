@@ -354,7 +354,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(
             "library.hideRejected",
             "Hide Rejected Photos",
-            ["View"],
+            ["Photo", "Set Flag"],
             Some("Cmd+Alt+X"),
             "{hide?: bool (default: the opposite of now)} — the flag filter shows picks and unflagged photos, or, from there, no longer filters by flag; the rest of the filter stays. `hide` asks for the menu row's state: when the row is already in it, nothing changes (so `hide: false` leaves Picked only or Rejected only as it is). Like any filter change, it forgets a filter put aside by Enable Filters → {hidden, count}",
             always,

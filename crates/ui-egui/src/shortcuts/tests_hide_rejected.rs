@@ -97,7 +97,7 @@ fn the_key_hides_the_rejects_and_shows_them_again_in_the_grids_and_the_loupe() {
 fn the_menu_item_does_the_same_and_its_check_follows_the_filter_bar() {
     let mut app = app().unwrap();
     let entry = crate::menus::menu_entries(&app).into_iter().find(|e| e.id == "library.hideRejected").expect("in the menus");
-    assert_eq!((entry.menu, entry.shortcut.as_deref()), (vec!["View".to_string()], Some("Cmd+Alt+X")));
+    assert_eq!((entry.menu, entry.shortcut.as_deref()), (vec!["Photo".to_string(), "Set Flag".to_string()], Some("Cmd+Alt+X")));
     crate::menubar::run_item(&mut app, "library.hideRejected", serde_json::Value::Null).unwrap();
     assert_eq!(shown(&mut app), vec![1]);
     // the filter bar's Picked + Unflagged toggles are the same filter, so the row shows it either way
