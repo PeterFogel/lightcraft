@@ -1,5 +1,12 @@
 # What's new in LightCraft
 
+## 2026-12-01
+
+### Dark photos keep their focus score
+- Assisted Culling measures focus at an ordinary brightness: a photo whose highlights sit low is brightened (by up to
+  3 stops) before its detail is measured. A sharp photo shot 3 stops under used to score about half its focus and
+  could be rejected by Reject below focus; it now scores close to a well-exposed copy, and blur still lowers it.
+
 ## 2026-10-29
 
 ### Select by a single star rating

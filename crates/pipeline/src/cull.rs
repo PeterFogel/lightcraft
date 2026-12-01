@@ -9,6 +9,12 @@ const EDGE: usize = 512;
 
 /// Display-ish luminance (sRGB-encoded) of `img` resampled to fit `EDGE` (box filter).
 fn luma(img: &Rgb32f) -> (Vec<f32>, usize, usize) {
+    let (l, w, h) = linear_luma(img);
+    (l.iter().map(|v| lightcraft_color::transfer::linear_to_srgb(v.clamp(0.0, 1.0))).collect(), w, h)
+}
+
+/// Linear luminance of `img` resampled to fit `EDGE` (box filter).
+fn linear_luma(img: &Rgb32f) -> (Vec<f32>, usize, usize) {
     let (w, h) = (img.width.max(1), img.height.max(1));
     let s = (EDGE as f64 / w.max(h) as f64).min(1.0);
     let (ow, oh) = (((w as f64 * s).round() as usize).max(8), ((h as f64 * s).round() as usize).max(8));
@@ -24,17 +30,42 @@ fn luma(img: &Rgb32f) -> (Vec<f32>, usize, usize) {
                     acc += 0.2627 * c[0] + 0.678 * c[1] + 0.0593 * c[2];
                 }
             }
-            let l = acc / ((y1 - y0) * (x1 - x0)) as f32;
-            *v = lightcraft_color::transfer::linear_to_srgb(l.clamp(0.0, 1.0));
+            *v = acc / ((y1 - y0) * (x1 - x0)) as f32;
         }
     }
     (out, ow, oh)
 }
 
+/// Linear level an underexposed photo's highlights (99th percentile) are lifted to before focus is
+/// measured: mid-grey-ish once sRGB-encoded, so a dark frame is judged at an ordinary brightness.
+const FOCUS_HIGHLIGHT: f32 = 0.5;
+/// Most the focus measurement brightens a dark photo (3 stops), so a nearly black frame's noise
+/// isn't read as detail.
+const FOCUS_MAX_GAIN: f32 = 8.0;
+
+/// Display-ish luminance of `img` for the focus measurement: a dark photo is first brightened (up to
+/// `FOCUS_MAX_GAIN`) until its highlights reach `FOCUS_HIGHLIGHT`, because the Laplacian scales with
+/// contrast and an underexposed but sharp photo would otherwise read as soft. Photos already that
+/// bright are measured as they are.
+fn focus_luma(img: &Rgb32f) -> (Vec<f32>, usize, usize) {
+    let (mut l, w, h) = linear_luma(img);
+    let mut sorted = l.clone();
+    let k = ((sorted.len() as f32 * 0.99) as usize).min(sorted.len().saturating_sub(1));
+    let gain = if sorted.is_empty() {
+        1.0
+    } else {
+        let (_, p99, _) = sorted.select_nth_unstable_by(k, f32::total_cmp);
+        if *p99 > 0.0 { (FOCUS_HIGHLIGHT / *p99).clamp(1.0, FOCUS_MAX_GAIN) } else { 1.0 }
+    };
+    l.iter_mut().for_each(|v| *v = lightcraft_color::transfer::linear_to_srgb((*v * gain).clamp(0.0, 1.0)));
+    (l, w, h)
+}
+
 /// Focus 0..100: detail energy (Laplacian) of the sharpest areas — the 90th percentile of
-/// 16 × 16-pixel blocks, so a sharp subject on a soft background still reads as sharp.
+/// 16 × 16-pixel blocks, so a sharp subject on a soft background still reads as sharp. Measured at
+/// a normalized brightness (`focus_luma`), so an underexposed sharp photo doesn't read as soft.
 pub fn sharpness(img: &Rgb32f) -> f32 {
-    let (l, w, h) = luma(img);
+    let (l, w, h) = focus_luma(img);
     let b = 16;
     let mut blocks = Vec::new();
     for by in (1..h.saturating_sub(1)).step_by(b) {
@@ -134,5 +165,21 @@ mod tests {
         let other = lightcraft_scenes::demo_library()[5].render(480, 320);
         assert!(similarity(&signature(&img), &signature(&other)) < 0.9);
         assert!(clipped(&img) < 0.5);
+    }
+
+    fn darken(img: &Rgb32f, stops: f32) -> Rgb32f {
+        let mut out = img.clone();
+        let k = 0.5f32.powf(stops);
+        out.data.iter_mut().for_each(|p| *p = p.map(|v| v * k));
+        out
+    }
+
+    #[test]
+    fn an_underexposed_sharp_photo_still_reads_sharp() {
+        let img = lightcraft_scenes::demo_library()[0].render(480, 320);
+        let (sharp, dark) = (sharpness(&img), sharpness(&darken(&img, 3.0)));
+        assert!(dark > sharp - 10.0, "sharp {sharp} vs the same photo 3 stops darker {dark}");
+        let dark_soft = sharpness(&darken(&blur(&img, 4), 3.0));
+        assert!(dark > dark_soft + 10.0, "dark sharp {dark} vs dark blurred {dark_soft}");
     }
 }
