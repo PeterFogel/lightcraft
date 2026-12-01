@@ -1243,6 +1243,8 @@ fn ai_unfinished(m: &lightcraft_develop::Mask) -> bool {
 /// selection still being computed (`busy`), whose stand-in would look like the result.
 pub(crate) fn all_masks_showable(d: &DevelopSettings, busy: bool) -> bool {
     d.masks.iter().any(|m| m.visible && !m.components.is_empty()) && !(busy && d.masks.iter().any(|m| m.visible && ai_unfinished(m)))
+}
+
 /// Focus peaking as the view settings ask for it (`view.focusPeaking`; `None` when it is off),
 /// carrying the clipping warnings when J is on too.
 pub(crate) fn peaking_overlay(app: &LightcraftApp) -> Option<lightcraft_pipeline::Overlay> {
