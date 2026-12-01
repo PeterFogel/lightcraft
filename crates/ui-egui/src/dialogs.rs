@@ -916,8 +916,10 @@ fn cull_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: &mut D
         .color(t.text_dim),
     );
     ui.label(
-        egui::RichText::new(crate::i18n::tr("Scores stay on the photos: filter or make smart albums with Focus, Eyes Open, Aesthetic and Cull Score."))
-            .color(t.text_dim),
+        egui::RichText::new(crate::i18n::tr(
+            "Scores stay on the photos: filter or make smart albums with Focus, Eyes Open, Aesthetic and Cull Score.",
+        ))
+        .color(t.text_dim),
     );
 }
 

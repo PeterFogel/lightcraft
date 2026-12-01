@@ -256,7 +256,19 @@ fn analyze(s: &mut Session, p: &Value) -> Result<Value> {
             None => {
                 let g = group_of[i];
                 let is_best = g.is_some_and(|g| best.get(&g).is_some_and(|b| b.0 == i));
-                Analysis { sharpness: *sharp, clipped: *clip, group: g, best: is_best, rank: None, subject, focus_on, frame, eyes_open, aesthetic, cull_score: None }
+                Analysis {
+                    sharpness: *sharp,
+                    clipped: *clip,
+                    group: g,
+                    best: is_best,
+                    rank: None,
+                    subject,
+                    focus_on,
+                    frame,
+                    eyes_open,
+                    aesthetic,
+                    cull_score: None,
+                }
             }
         };
         let score = lightcraft_pipeline::cull::cull_score(*sharp, *clip, analysis.best, analysis.group.is_some(), r.eyes, r.aesthetic);
