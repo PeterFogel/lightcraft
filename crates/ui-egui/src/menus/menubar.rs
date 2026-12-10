@@ -267,6 +267,7 @@ const LAYOUT: &[(&str, &[&str])] = &[
             "develop.treatment",
             "develop.reset",
             "develop.matchExposure",
+            "develop.matchEdited",
             "develop.updateProcess",
             "dialog.createPreset",
             "---",

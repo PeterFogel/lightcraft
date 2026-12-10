@@ -1333,25 +1333,45 @@ pub fn specs() -> Vec<CommandSpec> {
             }
         ),
         // ---- presets
-        cmd!("preset.apply", "Apply Preset", [], None, "{id: presetId, amount?: 0..200 (percent), ids?}", has_selection, |s, p| {
-            let pid = str_param(p, "id").ok_or_else(|| bad("preset.apply", "missing id"))?;
-            let preset = s.presets.iter().find(|x| x.id == pid).cloned().ok_or_else(|| bad("preset.apply", format!("unknown preset `{pid}`")))?;
-            let amount = f64_or(p, "amount", 100.0).clamp(0.0, 200.0) / 100.0;
-            // `id` names the preset here: the photos are `ids`, else the selection
-            let ids = s.targets(&json!({"ids": p.get("ids")}))?;
-            let ops = ids
-                .iter()
-                .filter_map(|id| s.develop_of(*id).map(|d| (*id, d)))
-                .filter_map(|(id, _)| {
+        cmd!(
+            "preset.apply",
+            "Apply Preset",
+            [],
+            None,
+            "{id: presetId, amount?: 0..200 (percent), ids?, fitExposure?: bool (default false: each photo's Exposure is its own Auto exposure plus the Exposure the preset sets, so one look suits darker and brighter frames)} → {unfitted: ids whose pixels could not be read for fitExposure (they got the preset as it is)}",
+            has_selection,
+            |s, p| {
+                let pid = str_param(p, "id").ok_or_else(|| bad("preset.apply", "missing id"))?;
+                let preset = s.presets.iter().find(|x| x.id == pid).cloned().ok_or_else(|| bad("preset.apply", format!("unknown preset `{pid}`")))?;
+                let amount = f64_or(p, "amount", 100.0).clamp(0.0, 200.0) / 100.0;
+                let fit = bool_or(p, "fitExposure", false);
+                // the Exposure the preset sets, at this amount, on top of each photo's own Auto exposure
+                let preset_exposure = preset.settings.pointer("/light/exposure").and_then(Value::as_f64).map(|e| e * amount).unwrap_or(0.0);
+                // `id` names the preset here: the photos are `ids`, else the selection
+                let ids = s.targets(&json!({"ids": p.get("ids")}))?;
+                let (mut ops, mut unfitted) = (Vec::new(), Vec::new());
+                for id in ids {
+                    if s.develop_of(id).is_none() {
+                        continue;
+                    }
                     // the same composition, white balance preparation and final scale as previews and import
                     // (`Session::preset_applied`, issues #2159 and #2910)
-                    let next = s.preset_applied(id, &preset, amount)?;
-                    s.develop_op(id, next, &format!("Preset: {}", preset.name))
-                })
-                .collect::<Vec<_>>();
-            s.commit(&format!("Preset: {}", preset.name), Op::Batch { ops })?;
-            ok()
-        }),
+                    let Some(mut next) = s.preset_applied(id, &preset, amount) else { continue };
+                    if fit {
+                        match s.source_now(id, SourceLevel::Thumb) {
+                            Ok(src) => {
+                                let a = lightcraft_pipeline::auto::auto_tone(&src, &s.source_info(id), &next);
+                                controls::set(&mut next, "light.exposure", a.exposure + preset_exposure);
+                            }
+                            Err(_) => unfitted.push(id.0),
+                        }
+                    }
+                    ops.extend(s.develop_op(id, next, &format!("Preset: {}", preset.name)));
+                }
+                s.commit(&format!("Preset: {}", preset.name), Op::Batch { ops })?;
+                Ok(json!({"unfitted": unfitted}))
+            }
+        ),
         cmd!("preset.create", "Create Preset", ["Photo"], None, "{name, group?, groups?: [settingsGroup]}", has_active, |s, p| {
             let c = "preset.create";
             let id = active(s, c)?;

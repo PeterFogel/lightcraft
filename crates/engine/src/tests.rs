@@ -43,6 +43,7 @@ mod lightroom_folder;
 mod lightroom_history;
 mod mask_effects;
 mod mask_geometry;
+mod match_edited;
 mod merge;
 mod move_to_share;
 #[cfg(unix)]

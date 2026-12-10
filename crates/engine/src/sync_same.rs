@@ -20,13 +20,13 @@ use crate::Session;
 
 /// White balance on this source is edited in Kelvin (a raw with a measured camera scale), not on
 /// the relative scale (6500 K / 0 = as shot).
-fn kelvin(info: &SourceInfo) -> bool {
+pub(crate) fn kelvin(info: &SourceInfo) -> bool {
     info.raw && !info.relative_wb
 }
 
 /// The temperature and tint `mode` stands for on a source with `info` (As Shot and the light
 /// presets; `None` for Auto and Custom, which need the pixels or the numbers).
-fn wb_of_mode(info: &SourceInfo, mode: WbMode) -> Option<(f64, f64)> {
+pub(crate) fn wb_of_mode(info: &SourceInfo, mode: WbMode) -> Option<(f64, f64)> {
     match mode {
         WbMode::AsShot => Some((info.as_shot_temp, info.as_shot_tint)),
         m => m.preset().map(|(t, ti)| {
