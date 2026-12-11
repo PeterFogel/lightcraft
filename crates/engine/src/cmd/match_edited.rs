@@ -175,7 +175,7 @@ fn teaches(s: &Session, id: PhotoId) -> bool {
 
 fn match_edited(s: &mut Session, p: &Value) -> Result<Value> {
     const C: &str = "develop.matchEdited";
-    let camera = f64_or(p, "exposureFromCamera", 0.5).clamp(0.0, 1.0);
+    let camera = f64_or(p, "exposureFromCamera", 0.0).clamp(0.0, 1.0);
     let copy_wb = match p.get("whiteBalance").and_then(Value::as_str) {
         None | Some("followCamera") => false,
         Some("copy") => true,
@@ -272,7 +272,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Match Edited Photos",
         ["Photo"],
         None,
-        "{ids?, from?: [photo ids] (default: the edited ones among the photos), exposureFromCamera?: 0..1 (default 0.5: the share of the exposure change decided by the light the camera gathered; the rest by each photo's brightness), whiteBalance?: followCamera (default: keep the edited photo's offset from the camera's white) | copy (the same numbers)} — the photos not edited yet (the selection, else the active photo) take the settings of the most similar edited one (capture time, brightness, camera white; not crop, masks or spot removal), with exposure and white balance fitted to each photo; one undo step. A photo matched this way teaches once it is edited by hand → {changed, from: teacher ids, matched: [{id, from, exposure}], unread: ids whose pixels could not be read (matched by metadata only), keptWhiteBalance: ids that kept their own white balance (another scale than the teacher's)}",
+        "{ids?, from?: [photo ids] (default: the edited ones among the photos), exposureFromCamera?: 0..1 (default 0: the share of the exposure change decided by the light the camera gathered (shutter, aperture, ISO); the rest by each photo's brightness), whiteBalance?: followCamera (default: keep the edited photo's offset from the camera's white) | copy (the same numbers)} — the photos not edited yet (the selection, else the active photo) take the settings of the most similar edited one (capture time, brightness, camera white; not crop, masks or spot removal), with exposure and white balance fitted to each photo; one undo step. A photo matched this way teaches once it is edited by hand → {changed, from: teacher ids, matched: [{id, from, exposure}], unread: ids whose pixels could not be read (matched by metadata only), keptWhiteBalance: ids that kept their own white balance (another scale than the teacher's)}",
         has_selection,
         match_edited
     )]
