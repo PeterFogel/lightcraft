@@ -185,11 +185,22 @@ pub(super) fn info(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         }
         if let Some(a) = p.analysis {
             let mut line = crate::i18n::tr_format!("Focus {:.0}", a.sharpness);
+            match a.focus_on {
+                lightcraft_catalog::FocusOn::Face => line.push_str(crate::i18n::tr(" · on the face")),
+                lightcraft_catalog::FocusOn::FocusPoint => line.push_str(crate::i18n::tr(" · on the focus point")),
+                lightcraft_catalog::FocusOn::Frame => {}
+            }
             if a.clipped > 0.02 {
                 line.push_str(&crate::i18n::tr_format!(" · {:.0}% clipped", a.clipped * 100.0));
             }
             if a.group.is_some() {
                 line.push_str(if a.best { " · best of its burst" } else { " · in a burst" });
+            }
+            if let Some(eyes) = a.eyes_open {
+                line.push_str(&crate::i18n::tr_format!(" · eyes {:.0}%", eyes * 100.0));
+            }
+            if let Some(aest) = a.aesthetic {
+                line.push_str(&crate::i18n::tr_format!(" · aesthetic {:.1}", aest));
             }
             ui.add_space(4.0);
             ui.label(egui::RichText::new(line).color(t.text_dim));
