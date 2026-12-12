@@ -1464,6 +1464,15 @@ fn denoise_by_iso_switches_on_untouched_raws_by_their_iso() {
     set_iso(&mut x.s, Some(6400));
     let high = x.s.execute("denoise.byIso", &json!({"ids": [id.0]})).unwrap()["changed"][0]["amount"].as_f64().unwrap();
     assert!(high > mid);
+    // a photo with an Amount but no switch (as older settings have) keeps its Amount
+    x.s.execute("edit.undo", &json!({})).unwrap();
+    let mut d = (*x.s.develop_of(id).unwrap()).clone();
+    (d.enhance.denoise, d.enhance.denoise_on) = (35.0, None);
+    let op = x.s.develop_op(id, d, "Import").unwrap();
+    x.s.catalog.apply(op).unwrap();
+    let r = x.s.execute("denoise.byIso", &json!({"ids": [id.0]})).unwrap();
+    assert_eq!(r["skipped"]["switched"], 1);
+    assert_eq!(x.s.develop_of(id).unwrap().enhance.denoise, 35.0);
     // a photo whose switch was set by hand keeps it
     x.s.execute("denoise.toggle", &json!({"id": id.0, "enabled": false})).unwrap();
     let r = x.s.execute("denoise.byIso", &json!({"ids": [id.0]})).unwrap();
@@ -1471,4 +1480,24 @@ fn denoise_by_iso_switches_on_untouched_raws_by_their_iso() {
     assert!(!x.s.develop_of(id).unwrap().enhance.denoise_enabled());
     drop(x.s);
     let _ = std::fs::remove_dir_all(x.dir);
+}
+
+#[test]
+fn xtrans_raws_take_the_linear_model_while_the_chosen_one_reads_bayer_only() {
+    use lightcraft_catalog::{Photo, PhotoId, Source};
+    let mut s = Session::new();
+    let active = |id: &str| crate::denoise::Active {
+        id: id.into(),
+        manifest: lightcraft_denoise::builtin::manifest(),
+        onnx: PathBuf::new(),
+        fingerprint: id.into(),
+        model: Arc::new(std::sync::Mutex::new(None)),
+    };
+    let raf = Photo::new(PhotoId(1), Source::File { path: "/p/DSCF1.RAF".into() }, "DSCF1.RAF", "RAF", 6240, 4160, "");
+    let cr2 = Photo::new(PhotoId(2), Source::File { path: "/p/IMG_1.CR2".into() }, "IMG_1.CR2", "CR2", 5184, 3456, "");
+    s.denoise.active = Some(active("bayer"));
+    assert_eq!(s.denoise_active_for(&raf).map(|a| a.id.as_str()), Some("bayer"), "no stand-in installed: the chosen one");
+    s.denoise.active_xtrans = Some(active("linear"));
+    assert_eq!(s.denoise_active_for(&raf).map(|a| a.id.as_str()), Some("linear"));
+    assert_eq!(s.denoise_active_for(&cr2).map(|a| a.id.as_str()), Some("bayer"));
 }

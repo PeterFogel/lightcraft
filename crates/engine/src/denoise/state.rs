@@ -104,6 +104,8 @@ pub(crate) struct State {
     /// How a model is loaded (tests put another in).
     pub loader: Loader,
     pub(crate) active: Option<Active>,
+    /// Fork: an installed linear-RGB model used for Fujifilm X-Trans raws while the chosen model reads Bayer mosaics only.
+    pub(crate) active_xtrans: Option<Active>,
     pub(super) active_seen: Option<web_time::Instant>,
     /// `settings.json` as last read (with the model choice).
     pub(crate) settings: Settings,
@@ -130,6 +132,7 @@ impl Default for State {
             install: None,
             loader: default_loader(),
             active: None,
+            active_xtrans: None,
             active_seen: None,
             settings: Settings::default(),
             dirty: true,

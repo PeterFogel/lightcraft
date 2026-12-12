@@ -711,7 +711,8 @@ fn by_iso(s: &mut Session, p: &Value) -> Result<Value> {
             continue;
         };
         let Some(d) = s.develop_of(id) else { continue };
-        if d.enhance.denoise_on.is_some() {
+        // an Amount set without the switch (older photos, other apps' settings) counts as the user's choice too
+        if d.enhance.denoise_on.is_some() || d.enhance.denoise > 0.0 {
             skip("switched");
             continue;
         }
@@ -786,7 +787,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "AI Denoise by ISO",
             ["Photo"],
             None,
-            "{ids?: [photoId] (default: the selection), steps?: [{iso, amount: 0..100}] (default: from ISO 800 25, 1600 40, 3200 50, 6400 60)} → {changed: [{id, iso, amount}], skipped: {switched, notRaw, noIso, lowIso}} — turn AI Denoise on for many raw photos at once with an amount by their ISO, as one undo step; photos whose Denoise was already switched on or off keep theirs; their denoised pictures are made in the background",
+            "{ids?: [photoId] (default: the selection), steps?: [{iso, amount: 0..100}] (default: from ISO 800 25, 1600 40, 3200 50, 6400 60)} → {changed: [{id, iso, amount}], skipped: {switched, notRaw, noIso, lowIso}} — turn AI Denoise on for many raw photos at once with an amount by their ISO, as one undo step; photos whose Denoise was already switched on or off, or that have an Amount, keep theirs; their denoised pictures are made in the background",
             always,
             by_iso
         ),

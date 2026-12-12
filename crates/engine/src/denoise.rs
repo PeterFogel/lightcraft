@@ -58,7 +58,7 @@ pub(crate) use model::{Loader, Model};
 pub use model::{Serving, serving};
 pub(crate) use products::eligible;
 #[cfg(test)]
-pub(crate) use products::{JobSpec, MakeError, Progress, make_product};
+pub(crate) use products::{Active, JobSpec, MakeError, Progress, make_product};
 #[cfg(test)]
 pub(crate) use settings::Installed;
 pub use settings::{DEFAULT_CACHE_GB, DIR, EXT};

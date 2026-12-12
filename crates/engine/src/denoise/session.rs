@@ -53,9 +53,24 @@ impl Session {
                 (format!("{}@{}", manifest.id, manifest.version), manifest, onnx)
             }
         };
-        if self.denoise.active.as_ref().is_some_and(|a| a.fingerprint == fingerprint) {
+        // Fork: a Bayer-only model leaves X-Trans raws as they are, so those take an installed linear-RGB model
+        let xtrans = (manifest.domain == lightcraft_denoise::manifest::Domain::BayerToRgb)
+            .then(|| self.denoise.models_dir.as_deref().map(installed_models))
+            .flatten()
+            .and_then(|all| all.into_iter().find(|i| i.manifest.domain == lightcraft_denoise::manifest::Domain::LinearRgb));
+        let xtrans_fingerprint = xtrans.as_ref().map(|i| i.fingerprint());
+        if self.denoise.active.as_ref().is_some_and(|a| a.fingerprint == fingerprint)
+            && self.denoise.active_xtrans.as_ref().map(|a| a.fingerprint.clone()) == xtrans_fingerprint
+        {
             return;
         }
+        self.denoise.active_xtrans = xtrans.map(|i| Active {
+            id: i.manifest.id.clone(),
+            fingerprint: i.fingerprint(),
+            manifest: i.manifest,
+            onnx: i.onnx,
+            model: Arc::new(Mutex::new(None)),
+        });
         // another model: what was made with the old one is not this one's, and what failed may work now
         self.denoise.active = Some(Active { id: manifest.id.clone(), manifest, onnx, fingerprint, model: Arc::new(Mutex::new(None)) });
         if let Some(r) = self.denoise.running.take() {
@@ -66,8 +81,18 @@ impl Session {
         self.denoise.dirty = true;
     }
 
+    /// The model that denoises photo `p`: the chosen one, or for a Fujifilm X-Trans raw the linear-RGB model that stands
+    /// in while the chosen one reads Bayer mosaics only.
+    pub(crate) fn denoise_active_for(&self, p: &Photo) -> Option<&Active> {
+        let xtrans = p.format.eq_ignore_ascii_case("RAF") && !p.meta.camera.to_ascii_uppercase().contains("GFX");
+        match &self.denoise.active_xtrans {
+            Some(a) if xtrans => Some(a),
+            _ => self.denoise.active.as_ref(),
+        }
+    }
+
     fn denoise_spec(&self, p: &Photo) -> Option<(DenoiseSpec, String)> {
-        let (dir, active) = (self.denoise_products_dir()?, self.denoise.active.as_ref()?);
+        let (dir, active) = (self.denoise_products_dir()?, self.denoise_active_for(p)?);
         let key = product_key(&active.fingerprint, p);
         Some((DenoiseSpec { product: product_path(&dir, &key), key: key.clone(), make: None }, key))
     }
@@ -80,11 +105,12 @@ impl Session {
         self.denoise.reindexed = Some((self.catalog.revision, web_time::Instant::now()));
         let running = self.denoise.running.as_ref().map(|r| r.photo);
         let mut now: HashMap<PhotoId, DenoiseSpec> = HashMap::new();
-        if let (Some(dir), Some(active)) = (self.denoise_products_dir(), self.denoise.active.as_ref()) {
+        if let (Some(dir), true) = (self.denoise_products_dir(), self.denoise.active.is_some()) {
             let names: HashSet<String> =
                 products_in(&dir).into_iter().filter_map(|(p, _, _)| p.file_stem().and_then(|s| s.to_str()).map(str::to_string)).collect();
             if !names.is_empty() {
                 for p in self.catalog.photos().filter(|p| eligible(p) && running != Some(p.id)) {
+                    let Some(active) = self.denoise_active_for(p) else { continue };
                     let key = product_key(&active.fingerprint, p);
                     if names.contains(&key) {
                         now.insert(p.id, DenoiseSpec { product: product_path(&dir, &key), key, make: None });
@@ -235,7 +261,7 @@ impl Session {
     fn denoise_job_spec(&self, p: &Photo, parallel: usize) -> Option<JobSpec> {
         let Source::File { path } = &p.source else { return None };
         let (spec, _) = self.denoise_spec(p)?;
-        let active = self.denoise.active.as_ref()?;
+        let active = self.denoise_active_for(p)?;
         Some(JobSpec {
             path: path.clone(),
             read: self.media.file_bytes.clone(),
