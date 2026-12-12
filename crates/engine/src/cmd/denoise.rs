@@ -654,6 +654,82 @@ fn queue(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(v)
 }
 
+/// Steps of the Denoise amount by ISO: from this ISO up, this amount (until the next step).
+const ISO_STEPS: &[(u32, f64)] = &[(800, 25.0), (1600, 40.0), (3200, 50.0), (6400, 60.0)];
+
+/// The amount for `iso` from `steps` (sorted by ISO): the step at or below it, `None` below the first.
+fn amount_for_iso(steps: &[(u32, f64)], iso: u32) -> Option<f64> {
+    steps.iter().rev().find(|(from, _)| iso >= *from).map(|(_, a)| *a).filter(|a| *a > 0.0)
+}
+
+/// Fork: turn AI Denoise on for many raw photos at once, with an amount by their ISO. Photos whose Denoise was ever
+/// switched (on or off) keep what they have; photos below the lowest step, without an ISO or not raw are skipped.
+fn by_iso(s: &mut Session, p: &Value) -> Result<Value> {
+    const C: &str = "denoise.byIso";
+    let ids: Vec<PhotoId> = match super::photo_ids(p, C)? {
+        Some(ids) => ids,
+        None => s.selection.active.iter().chain(s.selection.ids.iter()).copied().collect::<std::collections::BTreeSet<_>>().into_iter().collect(),
+    };
+    if ids.is_empty() {
+        return Err(bad(C, "select the photos to denoise"));
+    }
+    let mut steps: Vec<(u32, f64)> = match p.get("steps") {
+        None => ISO_STEPS.to_vec(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|st| {
+                let iso = st.get("iso").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok());
+                let amount = st.get("amount").and_then(Value::as_f64).filter(|a| a.is_finite() && (0.0..=100.0).contains(a));
+                iso.zip(amount).ok_or_else(|| bad(C, "each step is {iso: number, amount: 0..100}"))
+            })
+            .collect::<Result<_>>()?,
+        Some(_) => return Err(bad(C, "`steps` must be a list of {iso, amount}")),
+    };
+    steps.sort_by_key(|(iso, _)| *iso);
+    s.denoise_refresh_active(true);
+    if s.denoise.active.is_none() {
+        return Err(bad(C, "AI Denoise needs a model: install one in Settings > AI Denoise"));
+    }
+    let (mut ops, mut changed, mut skipped) = (Vec::new(), Vec::new(), json!({"switched": 0, "notRaw": 0, "noIso": 0, "lowIso": 0}));
+    let mut skip = |k: &str| {
+        if let Some(n) = skipped.get_mut(k) {
+            *n = json!(n.as_u64().unwrap_or(0) + 1);
+        }
+    };
+    for id in ids {
+        let Some(photo) = s.catalog.photo(id) else { continue };
+        if !crate::denoise::eligible(photo) {
+            skip("notRaw");
+            continue;
+        }
+        let Some(iso) = photo.meta.iso else {
+            skip("noIso");
+            continue;
+        };
+        let Some(amount) = amount_for_iso(&steps, iso) else {
+            skip("lowIso");
+            continue;
+        };
+        let Some(d) = s.develop_of(id) else { continue };
+        if d.enhance.denoise_on.is_some() {
+            skip("switched");
+            continue;
+        }
+        let mut d = (*d).clone();
+        d.enhance.denoise = amount;
+        d.enhance.denoise_on = Some(true);
+        ops.extend(s.develop_op(id, d, "AI Denoise by ISO"));
+        changed.push(json!({"id": id.0, "iso": iso, "amount": amount}));
+    }
+    if !ops.is_empty() {
+        s.end_interaction()?;
+        s.commit("AI Denoise by ISO", lightcraft_catalog::Op::Batch { ops })?;
+        let ids: Vec<PhotoId> = changed.iter().filter_map(|c| c["id"].as_u64()).map(PhotoId).collect();
+        s.denoise_enqueue(&ids, false, false);
+    }
+    Ok(json!({"changed": changed, "skipped": skipped}))
+}
+
 fn cancel(s: &mut Session, p: &Value) -> Result<Value> {
     let photo = super::photo_id(p, "denoise.cancel")?;
     let n = s.denoise_cancel(photo, bool_or(p, "all", photo.is_none()));
@@ -704,6 +780,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{id?: photoId, enabled?: bool} → {id, enabled, amount} — turn AI Denoise on (50% initially) or off for one raw photo, independent of selection and Auto Sync; uses the built-in denoiser when no model is chosen",
             always,
             toggle
+        ),
+        cmd!(
+            "denoise.byIso",
+            "AI Denoise by ISO",
+            ["Photo"],
+            None,
+            "{ids?: [photoId] (default: the selection), steps?: [{iso, amount: 0..100}] (default: from ISO 800 25, 1600 40, 3200 50, 6400 60)} → {changed: [{id, iso, amount}], skipped: {switched, notRaw, noIso, lowIso}} — turn AI Denoise on for many raw photos at once with an amount by their ISO, as one undo step; photos whose Denoise was already switched on or off keep theirs; their denoised pictures are made in the background",
+            always,
+            by_iso
         ),
         cmd!(query "denoise.queue", "Denoise Photos", [], None, "{ids?: [photoId], scope?: selected | visible | withAmount, retry?: false} → {added, …status} — make the denoised pictures of raw photos that have none, in the background. `retry` tries photos that failed before", always, queue),
         cmd!(query "denoise.cancel", "Cancel Denoise", [], None, "{id?, all?} → {cancelled} — stop the photo being made and/or forget the ones waiting (all of them when `id` is omitted)", always, cancel),

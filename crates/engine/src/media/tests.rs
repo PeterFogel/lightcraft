@@ -45,7 +45,9 @@ fn denoise_mix_is_reserved_before_the_source_enters_the_cache() {
     source.denoised = Some(Arc::new(Twin::new(Arc::new(Rgb32f::new(8, 8)))));
     let reserved = source.bytes();
     assert!(reserved >= 3 * 8 * 8 * 12);
-    assert_eq!(source.image_for(0.5).data[0], [0.5; 3]);
+    // fork: the slider is shaped, so half of it leaves much less than half of the plain picture's noise
+    let half = source.image_for(0.5).data[0][0];
+    assert!(half > 0.0 && half < 0.1, "a mix of mostly the denoised picture: {half}");
     assert_eq!(source.bytes(), reserved, "creating a mix cannot evade the LRU's recorded cost");
     let _ = source.image_for(0.25);
     assert_eq!(source.bytes(), reserved, "changing Amount replaces the reserved mix");

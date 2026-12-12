@@ -1439,3 +1439,36 @@ fn a_linear_rec2020_product_keeps_the_negative_camera_values_the_inverse_transfo
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn denoise_by_iso_switches_on_untouched_raws_by_their_iso() {
+    let mut x = setup("by-iso", true);
+    let id = photo(&x.s);
+    let set_iso = |s: &mut Session, iso: Option<u32>| {
+        let mut meta = s.catalog.photo(id).unwrap().meta.clone();
+        meta.iso = iso;
+        s.catalog.apply(lightcraft_catalog::Op::SetMeta { id, meta: Box::new(meta) }).unwrap();
+    };
+    // below the lowest step: left alone
+    set_iso(&mut x.s, Some(200));
+    let r = x.s.execute("denoise.byIso", &json!({"ids": [id.0]})).unwrap();
+    assert_eq!(r["skipped"]["lowIso"], 1);
+    assert!(!x.s.develop_of(id).unwrap().enhance.denoise_enabled());
+    // a high ISO gets more than a middle one, in one undo step
+    set_iso(&mut x.s, Some(1600));
+    let undo = x.s.undo.len();
+    let mid = x.s.execute("denoise.byIso", &json!({"ids": [id.0]})).unwrap()["changed"][0]["amount"].as_f64().unwrap();
+    assert_eq!(x.s.undo.len(), undo + 1);
+    assert!(x.s.develop_of(id).unwrap().enhance.denoise_enabled());
+    x.s.execute("edit.undo", &json!({})).unwrap();
+    set_iso(&mut x.s, Some(6400));
+    let high = x.s.execute("denoise.byIso", &json!({"ids": [id.0]})).unwrap()["changed"][0]["amount"].as_f64().unwrap();
+    assert!(high > mid);
+    // a photo whose switch was set by hand keeps it
+    x.s.execute("denoise.toggle", &json!({"id": id.0, "enabled": false})).unwrap();
+    let r = x.s.execute("denoise.byIso", &json!({"ids": [id.0]})).unwrap();
+    assert_eq!(r["skipped"]["switched"], 1);
+    assert!(!x.s.develop_of(id).unwrap().enhance.denoise_enabled());
+    drop(x.s);
+    let _ = std::fs::remove_dir_all(x.dir);
+}
