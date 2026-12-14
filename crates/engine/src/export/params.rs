@@ -249,11 +249,11 @@ impl ExportOptions {
                 continue;
             }
             match k.as_str() {
-                "format" => {
-                    if ExportFormat::parse(string(cmd, k, v)?).is_none() {
-                        return Err(bad(format!("`{k}` must be one of jpeg|png|tiff|webp|avif|jxl|dng|original")));
-                    }
-                }
+                "format" => match ExportFormat::parse(string(cmd, k, v)?) {
+                    None => return Err(bad(format!("`{k}` must be one of jpeg|png|tiff|webp|avif|jxl|heic|dng|original"))),
+                    Some(ExportFormat::Heic) if let Some(why) = super::heic::unsupported() => return Err(bad(format!("`{k}`: {why}"))),
+                    Some(_) => {}
+                },
                 "quality" => {
                     int(k, v, 1, 100)?;
                 }
@@ -524,7 +524,7 @@ impl ExportOptions {
     /// The sample format the file is written with (unsupported requests fall back to the closest).
     pub fn effective_depth(&self) -> OutputDepth {
         match (self.format, self.bit_depth) {
-            (ExportFormat::Jpeg | ExportFormat::Webp | ExportFormat::Original | ExportFormat::Dng, _) => OutputDepth::U8,
+            (ExportFormat::Jpeg | ExportFormat::Webp | ExportFormat::Heic | ExportFormat::Original | ExportFormat::Dng, _) => OutputDepth::U8,
             (ExportFormat::Png, _) if self.hdr => OutputDepth::F32Hdr,
             (ExportFormat::Png, Some(16 | 32)) => OutputDepth::U16,
             (ExportFormat::Png, _) => OutputDepth::U8,
@@ -548,7 +548,7 @@ impl ExportOptions {
     /// The bit depths `format` offers (value, label); the first is its default.
     pub fn bit_depths(format: ExportFormat) -> &'static [(u8, &'static str)] {
         match format {
-            ExportFormat::Jpeg | ExportFormat::Webp | ExportFormat::Original | ExportFormat::Dng => &[(8, "8-bit")],
+            ExportFormat::Jpeg | ExportFormat::Webp | ExportFormat::Heic | ExportFormat::Original | ExportFormat::Dng => &[(8, "8-bit")],
             ExportFormat::Png => &[(8, "8-bit"), (16, "16-bit")],
             ExportFormat::Tiff => &[(16, "16-bit"), (8, "8-bit"), (32, "32-bit float")],
             ExportFormat::Psd => &[(16, "16-bit"), (8, "8-bit")],

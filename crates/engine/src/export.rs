@@ -1,4 +1,4 @@
-//! Export: encode a rendered image to JPEG / PNG / TIFF / WebP / AVIF / JPEG XL (or copy the original / write a
+//! Export: encode a rendered image to JPEG / PNG / TIFF / WebP / AVIF / JPEG XL / HEIC (macOS, [`heic`]) (or copy the original / write a
 //! DNG, each with the edits in XMP) in sRGB, Display P3, Adobe RGB
 //! (1998) compatible, ProPhoto RGB or Rec. 2020 with an embedded ICC profile we generate from the
 //! published primaries and curves, optional output sharpening and a JPEG file-size limit. Pure (bytes in, bytes out) so the desktop
@@ -16,6 +16,7 @@ use crate::text::{TEXT_FONT as WATERMARK_FONT, cell_glyphs as watermark_cell_gly
 
 mod batch;
 mod encoding;
+pub mod heic;
 mod options;
 mod params;
 mod place;
