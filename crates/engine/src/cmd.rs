@@ -32,6 +32,7 @@ pub mod manage;
 pub mod mask_effect_files;
 pub mod mask_effects;
 mod masks;
+mod match_colors;
 mod match_edited;
 mod merge;
 pub mod metadata;
@@ -150,6 +151,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(edit::specs());
         v.extend(library::specs());
         v.extend(develop::specs());
+        v.extend(match_colors::specs());
         v.extend(match_edited::specs());
         v.extend(color::specs());
         v.extend(curves::specs());
