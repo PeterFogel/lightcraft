@@ -340,6 +340,15 @@ fn folder_row(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &FolderNode, id: &s
         Some(l) => format!("{name}, {}", crate::i18n::color_label(&app.session.catalog, l)),
         None => name.to_string(),
     };
+    // a disk that isn't connected says so in words on its row, not by a colour alone
+    let unplugged = n.volume && app.session.disk_disconnected(&n.path);
+    let shown;
+    let (name, spoken) = if unplugged {
+        shown = crate::i18n::tr_format!("{name} · not connected", name = name);
+        (shown.as_str(), crate::i18n::tr_format!("{spoken}, not connected", spoken = spoken))
+    } else {
+        (name, spoken)
+    };
     let mark = n.label.map(crate::theme::label_color);
     let resp = Row::new(id, Icon::Folder, name).spoken(&spoken).count(Some(n.count)).selected(sel).indent(indent).mark(mark).show(app, ui);
     folder_drop_target(app, ui, &resp, n, open_id, open);
@@ -350,7 +359,16 @@ fn folder_row(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &FolderNode, id: &s
         // the triangle sits on the row and takes its clicks: the menu opens from it too
         row_menu(app, &tr, n);
     }
-    let tip = if n.children.is_empty() { n.path.clone() } else { format!("{} ({})", n.path, crate::i18n::tr("includes the folders inside it")) };
+    let tip = if unplugged {
+        crate::i18n::tr_format!(
+            "Disk “{disk}” isn't connected. Connect it to open these photos' originals; photos with smart previews can still be edited.",
+            disk = lightcraft_engine::disks::disk_name(&n.path)
+        )
+    } else if n.children.is_empty() {
+        n.path.clone()
+    } else {
+        format!("{} ({})", n.path, crate::i18n::tr("includes the folders inside it"))
+    };
     let resp = resp.on_hover_text(tip);
     if resp.clicked() && !toggled {
         if n.selectable {

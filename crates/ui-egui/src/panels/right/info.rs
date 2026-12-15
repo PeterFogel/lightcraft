@@ -205,13 +205,9 @@ pub(super) fn info(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                 avail.exists(&shard.to_string_lossy()) == Some(true) || avail.exists(&legacy.to_string_lossy()) == Some(true)
             });
             if !online || smart {
-                let text = match (online, smart) {
-                    (false, true) => "Original offline · editing the smart preview",
-                    (false, false) => "Original offline · no smart preview",
-                    _ => "Smart preview available",
-                };
+                let text = crate::thumb::offline_text(app, &p, smart).unwrap_or_else(|| crate::i18n::tr("Smart preview available").to_string());
                 ui.add_space(6.0);
-                ui.label(egui::RichText::new(crate::i18n::tr(text)).color(if online { t.text_dim } else { t.accent }));
+                ui.label(egui::RichText::new(text).color(if online { t.text_dim } else { t.accent }));
             }
         }
         ui.add_space(10.0);

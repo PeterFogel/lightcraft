@@ -998,3 +998,28 @@ fn the_library_folder_is_protected_however_its_path_is_spelled() {
     assert!(err.contains("library's own folders"), "{err}");
     assert!(lib.is_dir() && !dir.0.join("elsewhere/alias").exists());
 }
+
+#[test]
+fn a_disk_that_is_not_connected_is_named_as_such() {
+    let mut s = Session::new();
+    add(&mut s, "/Volumes/X-T30/DCIM/100_FUJI/DSCF0001.RAF");
+    add(&mut s, "/Volumes/SSD/Photos/b.jpg");
+    add(&mut s, "/pics/c.jpg");
+    s.media.availability.set_probe(std::sync::Arc::new(|p: &str| !p.starts_with("/Volumes/X-T30")));
+    let tree = s.execute("library.folders", &json!({})).unwrap();
+    fn disks(rows: &serde_json::Value, out: &mut Vec<(String, bool)>) {
+        for r in rows.as_array().into_iter().flatten() {
+            if r["volume"] == true {
+                out.push((r["name"].as_str().unwrap_or_default().to_string(), r["connected"] != false));
+            }
+            disks(&r["children"], out);
+        }
+    }
+    let mut seen = Vec::new();
+    disks(&tree, &mut seen);
+    assert!(seen.contains(&("X-T30".to_string(), false)), "{seen:?}");
+    assert!(seen.iter().filter(|(n, _)| n != "X-T30").all(|(_, on)| *on), "the others, the startup disk too, stay connected: {seen:?}");
+    let ids: Vec<_> = s.catalog.photos().map(|p| p.id).collect();
+    let off: Vec<_> = ids.iter().filter_map(|id| s.disconnected_disk_of(s.catalog.photo(*id).unwrap())).collect();
+    assert_eq!(off, ["X-T30"], "a photo says which disk to connect");
+}

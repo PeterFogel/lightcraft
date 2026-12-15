@@ -204,9 +204,13 @@ pub fn specs() -> Vec<CommandSpec> {
             "Library Folders",
             [],
             None,
-            "{} → [{name, path, count, own, volume, selectable, label?, children}] the disks and the folders the library's photos were imported from, with photo counts (subfolders included in `count`); show one with library.source {kind: libraryFolder, path} (rows with selectable false only open)",
+            "{} → [{name, path, count, own, volume, connected?, selectable, label?, children}] the disks and the folders the library's photos were imported from, with photo counts (subfolders included in `count`); a disk row says `connected: false` when that disk (external drive, memory card, share) isn't connected now; show one with library.source {kind: libraryFolder, path} (rows with selectable false only open)",
             always,
-            |s, _| Ok(serde_json::to_value(s.catalog.folder_tree()).unwrap_or_default())
+            |s, _| {
+                let mut tree = serde_json::to_value(s.catalog.folder_tree()).unwrap_or_default();
+                mark_disconnected(s, &mut tree);
+                Ok(tree)
+            }
         ),
         cmd!(
             "library.removeFolder",
@@ -1614,4 +1618,15 @@ pub fn specs() -> Vec<CommandSpec> {
             ok()
         }),
     ]
+}
+
+/// Sets `connected: false` on the disk rows of a `library.folders` tree whose disk isn't connected.
+fn mark_disconnected(s: &Session, rows: &mut Value) {
+    for row in rows.as_array_mut().into_iter().flatten() {
+        let off = row["volume"].as_bool() == Some(true) && row["path"].as_str().is_some_and(|p| s.disk_disconnected(p));
+        if off {
+            row["connected"] = Value::Bool(false);
+        }
+        mark_disconnected(s, &mut row["children"]);
+    }
 }
