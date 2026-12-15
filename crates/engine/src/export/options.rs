@@ -225,8 +225,9 @@ pub fn builtin_presets() -> Vec<ExportPreset> {
         p("Full Resolution Master", serde_json::json!({"format": "jpeg", "quality": 95, "longEdge": 0, "colorSpace": "displayP3"})),
     ];
     if super::heic::unsupported().is_none() && super::params::apple_photos_unsupported().is_none() {
-        // full size, in Photos' own format and colour space, straight into the library
-        let params = serde_json::json!({"format": "heic", "quality": 90, "longEdge": 0, "colorSpace": "displayP3", "addToPhotos": true});
+        // full size, in Photos' own format and colour space, straight into the library; the system
+        // encoder at 65 is about the size of a JPEG at 90 minus a third (measured on X-T30 photos)
+        let params = serde_json::json!({"format": "heic", "quality": 65, "longEdge": 0, "colorSpace": "displayP3", "addToPhotos": true});
         presets.push(p("Apple Photos (HEIC)", params));
     }
     presets
