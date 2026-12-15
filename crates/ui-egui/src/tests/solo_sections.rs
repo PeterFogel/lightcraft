@@ -97,3 +97,16 @@ fn bad_flags_and_unknown_sections_are_refused() {
     assert!(!h.app.ui.single_panel);
     assert_eq!(h.app.ui.open_sections, ["light"]);
 }
+
+#[test]
+fn every_edit_section_header_opens_and_closes_its_section() {
+    let mut h = edit_open();
+    h.app.ui.open_sections.clear();
+    h.step();
+    for id in ["light", "color", "cast", "effects", "detail", "optics", "lensBlur", "calibration"] {
+        click(&mut h, json!({"id": format!("section:{id}")}));
+        assert_eq!(h.app.ui.open_sections, [id], "a click on {id}'s header opens it");
+        click(&mut h, json!({"id": format!("section:{id}")}));
+        assert!(h.app.ui.open_sections.is_empty(), "a second click closes {id}");
+    }
+}
