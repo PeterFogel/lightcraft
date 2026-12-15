@@ -134,7 +134,7 @@ fn auto_write_and_naming_preference() {
     assert!(!src.join("a.xmp").exists(), "auto-write is off by default");
 
     let v = s.execute("library.xmpPreferences", &json!({"autoWrite": true, "naming": "full"})).unwrap();
-    assert_eq!(v, json!({"autoWrite": true, "naming": "full"}));
+    assert_eq!(v, json!({"autoWrite": true, "naming": "full", "skipCards": true}));
     s.execute("photo.rate", &json!({"rating": 5})).unwrap();
     let sidecar = src.join("a.png.xmp");
     assert!(sidecar.is_file());
@@ -163,6 +163,35 @@ fn auto_write_and_naming_preference() {
     let v = s.execute("library.toggleAutoWriteXmp", &json!({})).unwrap();
     assert_eq!(v["autoWrite"], false);
     let _ = std::fs::remove_dir_all(&src);
+    let _ = std::fs::remove_dir_all(&lib);
+}
+
+#[test]
+fn auto_write_leaves_a_memory_card_alone() {
+    let card = temp_dir("card");
+    let folder = card.join("DCIM").join("100_FUJI");
+    std::fs::create_dir_all(&folder).unwrap();
+    write_png(&folder.join("a.png"), 3);
+    let lib = temp_dir("card-lib");
+    let mut s = Session::new().with_fs();
+    s.open_library(&lib, false).unwrap();
+    s.execute("library.import", &json!({"paths": [folder.to_string_lossy()]})).unwrap();
+    s.execute("library.xmpPreferences", &json!({"autoWrite": true})).unwrap();
+    s.execute("photo.rate", &json!({"rating": 4})).unwrap();
+    assert!(!folder.join("a.xmp").exists(), "nothing is written onto the card");
+    assert_eq!(s.unsaved_sidecars(), 0, "and nothing waits to be written there later");
+    assert_eq!(s.retry_unsaved_sidecars(), 0);
+
+    // an explicit save still writes where asked
+    s.execute("photo.saveMetadataToFile", &json!({})).unwrap();
+    assert!(folder.join("a.xmp").is_file());
+    std::fs::remove_file(folder.join("a.xmp")).unwrap();
+
+    // turned off, the card is written like any other folder
+    s.execute("library.xmpPreferences", &json!({"skipCards": false})).unwrap();
+    s.execute("photo.rate", &json!({"rating": 2})).unwrap();
+    assert!(folder.join("a.xmp").is_file());
+    let _ = std::fs::remove_dir_all(&card);
     let _ = std::fs::remove_dir_all(&lib);
 }
 
