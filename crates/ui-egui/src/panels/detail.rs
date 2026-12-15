@@ -634,8 +634,15 @@ fn window_views(mode: ViewMode, v: &Views) -> Vec<WindowView> {
 fn none_message(app: &LightcraftApp, p: &egui::Painter, t: &Tokens, canvas: Rect, id: PhotoId) {
     match app.renderer.failure_of(Slot::Main, id) {
         Some(e) => {
-            p.text(canvas.center() - vec2(0.0, 10.0), Align2::CENTER_CENTER, crate::i18n::tr("This photo can't be opened"), t.semibold(14.0), t.text);
-            p.text(canvas.center() + vec2(0.0, 12.0), Align2::CENTER_CENTER, e, t.font(12.0), t.text_dim);
+            // an original on a disk that isn't connected says which disk to connect, not the OS error
+            let photo = app.session.catalog.photo(id);
+            let disk = photo.and_then(|ph| app.session.disconnected_disk_of(ph));
+            let head = photo
+                .and_then(|ph| crate::thumb::offline_text(app, ph, false))
+                .unwrap_or_else(|| crate::i18n::tr("This photo can't be opened").to_string());
+            let detail = if disk.is_some() { crate::i18n::tr("Connect it to open the original.").to_string() } else { e.to_string() };
+            p.text(canvas.center() - vec2(0.0, 10.0), Align2::CENTER_CENTER, head, t.semibold(14.0), t.text);
+            p.text(canvas.center() + vec2(0.0, 12.0), Align2::CENTER_CENTER, detail, t.font(12.0), t.text_dim);
         }
         None if app.ui.settings.loupe_messages => {
             p.text(canvas.center(), Align2::CENTER_CENTER, crate::i18n::tr("Rendering…"), t.font(13.0), t.text_dim);
