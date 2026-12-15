@@ -12,6 +12,7 @@
 //! 3. tone map — contrast / whites / blacks filmic curve on luminance, highlight desaturation
 //! 4. colour — vibrance, saturation, colour mixer, colour grading, B&W (OkLCh)
 //! 5. display — gamut map to the output space (sRGB unless [`RenderRequest::space`] says otherwise), encode, tone curves (parametric + point), vignette, grain
+//! 6. look — the LUT profile, then Color Cast ([`cast`]) on the finished colour
 //!
 //! Spatial parameters are specified relative to the image's long edge, so a 400 px preview and a
 //! 60 MP export look alike.
@@ -26,6 +27,7 @@
 pub mod auto;
 pub mod blemish;
 mod bridge;
+pub mod cast;
 pub mod colorops;
 pub mod crystal;
 pub mod cull;

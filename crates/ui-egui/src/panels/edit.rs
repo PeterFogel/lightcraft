@@ -267,6 +267,31 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         }
         ui.add_space(8.0);
     });
+    // Color Cast: calm yellow (or any warm or cool colour) without moving white balance, shift the cast of one tonal
+    // range, keep skin out of it (applied after the profile, so it also calms a film look's own cast)
+    section(app, ui, &d, "cast", "Color Cast", |app, ui, d| {
+        control(app, ui, d, "cast.warm", true);
+        control(app, ui, d, "cast.cool", true);
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            if text_button(ui, "castAuto", crate::i18n::tr("Auto"), false)
+                .on_hover_text(crate::i18n::tr("Remove the color cast of the shadows, midtones and highlights"))
+                .clicked()
+                && let Err(e) = app.run("develop.castAuto", json!({}))
+            {
+                app.toast(ui.ctx(), e);
+            }
+        });
+        for (title, k) in [("Shadows", "shadows"), ("Midtones", "midtones"), ("Highlights", "highlights")] {
+            sub_title(ui, title);
+            control(app, ui, d, &format!("cast.{k}.temp"), true);
+            control(app, ui, d, &format!("cast.{k}.tint"), true);
+        }
+        sub_title(ui, "Skin");
+        control(app, ui, d, "cast.skin", true);
+        ui.add_space(8.0);
+    });
     section(app, ui, &d, "effects", "Effects", |app, ui, d| {
         for c in ["effects.texture", "effects.clarity", "effects.dehaze"] {
             control(app, ui, d, c, true);

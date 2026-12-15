@@ -410,6 +410,102 @@ fn lut_apply(c: vec3<f32>) -> vec3<f32> {
     return mix(mix(c00, c10, fr.y), mix(c01, c11, fr.y), fr.z);
 }
 
+// --- Color Cast (`lightcraft_pipeline::cast::CastOps::apply`, line by line)
+fn cast_deg(b: f32, a: f32) -> f32 {
+    return rem_euclid(degrees(atan2(b, a)), 360.0);
+}
+
+fn cast_hue_weight(h: f32, r: vec2<f32>) -> f32 {
+    let d = abs(rem_euclid(h - r.x + 180.0, 360.0) - 180.0);
+    if (d >= r.y) {
+        return 0.0;
+    }
+    return 0.5 + 0.5 * cos(3.14159265 * d / r.y);
+}
+
+fn cast_zones(l: f32) -> vec3<f32> {
+    let s = 1.0 - sstep(0.2, 0.55, l);
+    let h = sstep(0.5, 0.85, l);
+    return vec3<f32>(s, max(1.0 - s - h, 0.0), h);
+}
+
+fn cast_skin_weight(lab: vec3<f32>) -> f32 {
+    let c = length(lab.yz);
+    let h = cast_deg(lab.z, lab.y);
+    let wh = sstep(CAST_SKIN_H.x, CAST_SKIN_H.y, h) * (1.0 - sstep(CAST_SKIN_H.z, CAST_SKIN_H.w, h));
+    let wc = sstep(0.02, 0.04, c) * (1.0 - sstep(0.16, 0.21, c));
+    let wl = sstep(0.25, 0.4, lab.x) * (1.0 - sstep(0.93, 0.99, lab.x));
+    return wh * wc * wl;
+}
+
+fn cast_lab(lab: vec3<f32>, pre: vec3<f32>) -> vec3<f32> {
+    let l = lab.x;
+    let a = lab.y;
+    let b = lab.z;
+    let h = cast_deg(b, a);
+    let f = 1.0 + pf(F_CAST_WARM) * cast_hue_weight(h, CAST_WARM_H) + pf(F_CAST_COOL) * cast_hue_weight(h, CAST_COOL_H);
+    var a2 = a * f;
+    var b2 = b * f;
+    let z = cast_zones(l);
+    let k0 = sstep(0.0, 0.12, l);
+    for (var k = 0u; k < 3u; k++) {
+        a2 += pf(F_CAST_SHIFT + 2u * k) * z[k] * k0;
+        b2 += pf(F_CAST_SHIFT + 2u * k + 1u) * z[k] * k0;
+    }
+    let skin = pf(F_CAST_SKIN);
+    if (skin > 0.0) {
+        let sk = skin * cast_skin_weight(pre);
+        if (sk > 0.0) {
+            a2 += (a - a2) * sk;
+            b2 += (b - b2) * sk;
+            let hp = cast_deg(pre.z, pre.y);
+            let hn = cast_deg(b2, a2);
+            if (hn > CAST_SKIN_NATURAL && hn < 180.0) {
+                let floor_h = max(CAST_SKIN_NATURAL, min(hp, hn));
+                let h1 = hn - sk * (hn - floor_h);
+                let h2 = h1 - sk * CAST_SKIN_PULL * max(h1 - CAST_SKIN_NATURAL, 0.0);
+                let r = radians(h2 - hn);
+                let sn = sin(r);
+                let cs = cos(r);
+                let na = a2 * cs - b2 * sn;
+                b2 = a2 * sn + b2 * cs;
+                a2 = na;
+            }
+        }
+    }
+    return vec3<f32>(l, a2, b2);
+}
+
+// `finish::cast_encoded`: on the sRGB-curve-encoded colour in output primaries (`pre`: before the LUT).
+fn cast_encoded(e: vec3<f32>, pre: vec3<f32>, hdr: bool, exact: bool, peak: f32) -> vec3<f32> {
+    let top = select(1.0, 3.0e38, hdr);
+    let ce = clamp(e, vec3<f32>(0.0), vec3<f32>(top));
+    let cp = clamp(pre, vec3<f32>(0.0), vec3<f32>(top));
+    let c = vec3<f32>(srgb_linear(ce.x), srgb_linear(ce.y), srgb_linear(ce.z));
+    let p = vec3<f32>(srgb_linear(cp.x), srgb_linear(cp.y), srgb_linear(cp.z));
+    let fm = mat_at(F_CAST_FROM);
+    let lab = oklab(mul3(fm, c));
+    var lab_pre = lab;
+    if (any(pre != e)) {
+        lab_pre = oklab(mul3(fm, p));
+    }
+    var oc = mul3(mat_at(F_OUT_M), oklab_inv(cast_lab(lab, lab_pre)));
+    let oy = vec3<f32>(pf(F_OUT_Y), pf(F_OUT_Y + 1u), pf(F_OUT_Y + 2u));
+    oc = gamut_apply(oc, oy, gamut_scale(oc, oy, peak), peak);
+    var r = vec3<f32>(0.0);
+    for (var k = 0u; k < 3u; k++) {
+        let v = oc[k];
+        if (hdr && v > 1.0) {
+            r[k] = srgb_exact(v);
+        } else if (exact) {
+            r[k] = srgb_exact(clamp(v, 0.0, 1.0));
+        } else {
+            r[k] = encode_srgb(v);
+        }
+    }
+    return r;
+}
+
 const BAYER_8X8 = array<f32, 64>(
      0.0, 32.0,  8.0, 40.0,  2.0, 34.0, 10.0, 42.0,
     48.0, 16.0, 56.0, 24.0, 50.0, 18.0, 58.0, 26.0,
@@ -769,6 +865,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             e = e + k;
         }
     }
+    let pre_lut = e;
     if (pu(F_LUT) != 0u) {
         let lc = clamp(e, vec3<f32>(0.0), vec3<f32>(1.0));
         let m = lut_apply(lc);
@@ -778,6 +875,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         } else {
             e = e + (m - e) * pf(F_LUT_AMT);
         }
+    }
+    if (pu(F_CAST) != 0u) {
+        e = cast_encoded(e, pre_lut, hdr, deep, peak);
     }
     if (warn == 1u) {
         e = vec3<f32>(PROOF_DEST_R, PROOF_DEST_G, PROOF_DEST_B);

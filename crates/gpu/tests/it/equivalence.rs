@@ -593,6 +593,13 @@ fn cases() -> Vec<(&'static str, Edit)> {
             s.calibration.blue_sat = 60.0;
             s.calibration.blue_hue = 25.0;
         }),
+        ("color cast", |s| {
+            s.cast.warm = -50.0;
+            s.cast.cool = 30.0;
+            s.cast.shadows = lightcraft_develop::CastShift { temp: -40.0, tint: 10.0 };
+            s.cast.highlights = lightcraft_develop::CastShift { temp: 20.0, tint: -15.0 };
+            s.cast.skin = 80.0;
+        }),
         ("spots + defringe", |s| {
             s.spots = vec![Spot { points: vec![Point::new(0.3, 0.3)], size: 0.03, source_offset: Some(Point::new(0.1, 0.0)), ..Default::default() }];
             s.optics.defringe_purple_amount = 5.0;

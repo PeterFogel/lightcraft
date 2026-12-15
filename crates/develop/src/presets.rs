@@ -115,7 +115,7 @@ impl SettingsGroup {
             SettingsGroup::ToneCurve => &["curve"],
             SettingsGroup::Color => &["color"],
             SettingsGroup::ColorMixer => &["mixer", "bw_mix", "point_colors"],
-            SettingsGroup::ColorGrading => &["grading"],
+            SettingsGroup::ColorGrading => &["grading", "cast"],
             SettingsGroup::Effects => &["effects"],
             SettingsGroup::Vignette => &["vignette"],
             SettingsGroup::Grain => &["grain"],

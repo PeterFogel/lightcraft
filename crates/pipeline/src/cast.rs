@@ -1,0 +1,357 @@
+//! Color Cast ([`ColorCast`]): calm or strengthen warm and cool colours without moving white balance, shift the
+//! cast of the shadows, midtones and highlights on their own, and keep skin out of both, pulling it back from
+//! yellow.
+//!
+//! The stage works on the finished colour, after the LUT profile, so it acts on what the photo looks like (a
+//! film look's own yellow included). It runs in OkLab: warm and cool are chroma scales over two hue ranges,
+//! the tonal shifts move `a` (green–magenta) and `b` (blue–yellow) with weights over OkLab lightness, and skin
+//! protection works on a skin weight of the colour before the profile (where skin looks most like skin).
+//!
+//! The CPU loop ([`crate::finish`]) and the GPU kernel (`lightcraft-gpu`, `finish.wgsl`) both read [`CastOps`],
+//! and `cast_apply` there follows [`CastOps::apply`] line by line.
+
+use lightcraft_color::perceptual::{oklab_from_2020, oklab_to_2020};
+use lightcraft_develop::{CastShift, ColorCast, DevelopSettings};
+use lightcraft_raster::Rgba8;
+
+/// OkLab shift (`a` for tint, `b` for temperature) of a tonal range at ±100.
+pub const SHIFT_AT_100: f32 = 0.06;
+/// Chroma scale of warm or cool colours at −100 (`1 − CALM`) and at +100 (`1 + BOOST`).
+pub const CALM: f32 = 0.7;
+pub const BOOST: f32 = 0.5;
+/// Hue ranges (OkLCh degrees): the centre and the half width of a raised cosine. Warm spans red, orange and yellow
+/// (and the yellow of a tungsten cast); cool spans green, cyan and blue.
+pub const WARM_HUE: (f32, f32) = (70.0, 65.0);
+pub const COOL_HUE: (f32, f32) = (230.0, 75.0);
+/// Skin hues (OkLCh degrees): full weight from `SKIN_HUE.1` to `SKIN_HUE.2`, fading out over `SKIN_HUE.0` below
+/// and `SKIN_HUE.3` above. Skin of every complexion sits near 45–55° in daylight; a yellow cast or film look moves
+/// it towards 70–80°.
+pub const SKIN_HUE: [f32; 4] = [20.0, 35.0, 80.0, 105.0];
+/// The yellowest hue skin keeps untouched: protection pulls hues past it back.
+pub const SKIN_NATURAL: f32 = 60.0;
+/// Of the yellow that remains past [`SKIN_NATURAL`] (after undoing the profile's part), the share protection takes
+/// back at 100.
+pub const SKIN_PULL: f32 = 0.4;
+
+/// The parameters of the stage, resolved once per render; `None` from [`CastOps::new`] when it changes nothing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CastOps {
+    /// Chroma scale − 1 at the centre of the warm and of the cool hue range.
+    pub warm: f32,
+    pub cool: f32,
+    /// OkLab `(a, b)` shift of the shadows, midtones and highlights.
+    pub shift: [[f32; 2]; 3],
+    /// Skin protection, 0..1.
+    pub skin: f32,
+}
+
+fn scale(v: f64) -> f32 {
+    let v = if v.is_finite() { (v / 100.0).clamp(-1.0, 1.0) as f32 } else { 0.0 };
+    if v < 0.0 { v * CALM } else { v * BOOST }
+}
+
+fn shift(s: &CastShift) -> [f32; 2] {
+    let k = |v: f64| if v.is_finite() { (v / 100.0).clamp(-1.0, 1.0) as f32 * SHIFT_AT_100 } else { 0.0 };
+    [k(s.tint), k(s.temp)]
+}
+
+#[inline]
+fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Signed difference of two angles in degrees, in −180..180.
+#[inline]
+fn wrap_deg(a: f32) -> f32 {
+    (a + 180.0).rem_euclid(360.0) - 180.0
+}
+
+/// Weight of hue `h` (degrees) in a raised-cosine range `(centre, half width)`.
+#[inline]
+fn hue_weight(h: f32, (centre, half): (f32, f32)) -> f32 {
+    let d = wrap_deg(h - centre).abs();
+    if d >= half { 0.0 } else { 0.5 + 0.5 * (std::f32::consts::PI * d / half).cos() }
+}
+
+/// Shadows, midtones and highlights weights of OkLab lightness `l` (they sum to 1).
+#[inline]
+pub fn zones(l: f32) -> [f32; 3] {
+    let s = 1.0 - smooth(0.2, 0.55, l);
+    let h = smooth(0.5, 0.85, l);
+    [s, (1.0 - s - h).max(0.0), h]
+}
+
+/// How much an OkLab colour looks like skin, 0..1 (hue, chroma and lightness windows).
+#[inline]
+pub fn skin_weight(lab: [f32; 3]) -> f32 {
+    let c = lab[1].hypot(lab[2]);
+    let h = lab[2].atan2(lab[1]).to_degrees().rem_euclid(360.0);
+    let [h0, h1, h2, h3] = SKIN_HUE;
+    let wh = smooth(h0, h1, h) * (1.0 - smooth(h2, h3, h));
+    let wc = smooth(0.02, 0.04, c) * (1.0 - smooth(0.16, 0.21, c));
+    let wl = smooth(0.25, 0.4, lab[0]) * (1.0 - smooth(0.93, 0.99, lab[0]));
+    wh * wc * wl
+}
+
+impl CastOps {
+    pub fn new(s: &DevelopSettings) -> Option<CastOps> {
+        let c: &ColorCast = &s.cast;
+        if c.is_default() || !s.section_enabled("cast") || crate::colorops::is_bw_settings(s) {
+            return None;
+        }
+        let ops = CastOps {
+            warm: scale(c.warm),
+            cool: scale(c.cool),
+            shift: [shift(&c.shadows), shift(&c.midtones), shift(&c.highlights)],
+            skin: if c.skin.is_finite() { (c.skin / 100.0).clamp(0.0, 1.0) as f32 } else { 0.0 },
+        };
+        let idle = ops.warm == 0.0 && ops.cool == 0.0 && ops.shift.iter().all(|s| s[0] == 0.0 && s[1] == 0.0) && ops.skin == 0.0;
+        (!idle).then_some(ops)
+    }
+
+    /// The stage on OkLab `lab`, with `pre` the OkLab colour before the profile (`lab` itself without one).
+    #[inline]
+    pub fn apply(&self, lab: [f32; 3], pre: [f32; 3]) -> [f32; 3] {
+        let [l, a, b] = lab;
+        let h = b.atan2(a).to_degrees().rem_euclid(360.0);
+        // warm and cool colours: their chroma
+        let f = 1.0 + self.warm * hue_weight(h, WARM_HUE) + self.cool * hue_weight(h, COOL_HUE);
+        let (mut a2, mut b2) = (a * f, b * f);
+        // the tonal ranges' cast, fading out towards black so black stays black
+        let z = zones(l);
+        let k0 = smooth(0.0, 0.12, l);
+        for (w, s) in z.iter().zip(&self.shift) {
+            a2 += s[0] * w * k0;
+            b2 += s[1] * w * k0;
+        }
+        if self.skin > 0.0 {
+            let sk = self.skin * skin_weight(pre);
+            if sk > 0.0 {
+                // skin keeps out of this stage's own shifts
+                a2 += (a - a2) * sk;
+                b2 += (b - b2) * sk;
+                // and comes back from yellow: what the profile added past natural skin, then part of the rest
+                let hp = pre[2].atan2(pre[1]).to_degrees().rem_euclid(360.0);
+                let hn = b2.atan2(a2).to_degrees().rem_euclid(360.0);
+                if hn > SKIN_NATURAL && hn < 180.0 {
+                    let floor = SKIN_NATURAL.max(hp.min(hn));
+                    let h1 = hn - sk * (hn - floor);
+                    let h2 = h1 - sk * SKIN_PULL * (h1 - SKIN_NATURAL).max(0.0);
+                    let (sn, cs) = (h2 - hn).to_radians().sin_cos();
+                    (a2, b2) = (a2 * cs - b2 * sn, a2 * sn + b2 * cs);
+                }
+            }
+        }
+        [l, a2, b2]
+    }
+
+    /// The stage on a linear colour in output primaries (`to_2020`: output → Rec.2020, `from_2020` back), with `pre`
+    /// the colour before the profile in the same space.
+    #[inline]
+    pub fn apply_linear(&self, c: [f32; 3], pre: [f32; 3], to_2020: &[[f32; 3]; 3], from_2020: &[[f32; 3]; 3]) -> [f32; 3] {
+        let lab = oklab_from_2020(mul3(to_2020, c));
+        let lab_pre = if pre == c { lab } else { oklab_from_2020(mul3(to_2020, pre)) };
+        mul3(from_2020, oklab_to_2020(self.apply(lab, lab_pre)))
+    }
+}
+
+#[inline]
+fn mul3(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
+    [
+        m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+        m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+        m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+    ]
+}
+
+/// The inverse of a 3×3 matrix (`None` when it is singular).
+pub fn invert3(m: &[[f32; 3]; 3]) -> Option<[[f32; 3]; 3]> {
+    let m = m.map(|r| r.map(f64::from));
+    let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    if !det.is_finite() || det.abs() < 1e-12 {
+        return None;
+    }
+    let c = |r0: usize, c0: usize, r1: usize, c1: usize| m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0];
+    let inv = [
+        [c(1, 1, 2, 2), -c(0, 1, 2, 2), c(0, 1, 1, 2)],
+        [-c(1, 0, 2, 2), c(0, 0, 2, 2), -c(0, 0, 1, 2)],
+        [c(1, 0, 2, 1), -c(0, 0, 2, 1), c(0, 0, 1, 1)],
+    ];
+    Some(inv.map(|r| r.map(|v| (v / det) as f32)))
+}
+
+/// The cast Auto removes: the OkLab `(a, b)` of the near-neutral colours of each tonal range of a render in
+/// sRGB, and how much of the range they cover (0..1; little coverage says little about the cast). Bright,
+/// saturated colours say nothing about the light, so the measure weights colours by how close to grey they are.
+pub fn measure_cast(img: &Rgba8) -> [([f32; 2], f32); 3] {
+    use lightcraft_color::transfer::srgb_to_linear;
+    let m = lightcraft_color::SRGB.to_space(&lightcraft_color::REC2020);
+    let lut: Vec<f32> = (0..256).map(|v| srgb_to_linear(v as f32 / 255.0)).collect();
+    let mut acc = [[0.0f64; 3]; 3];
+    let mut all = [0.0f64; 3];
+    for p in &img.data {
+        let lin = m.apply_f32([lut[p[0] as usize], lut[p[1] as usize], lut[p[2] as usize]]);
+        let lab = oklab_from_2020(lin);
+        if !(0.08..=0.97).contains(&lab[0]) {
+            continue;
+        }
+        let c = lab[1].hypot(lab[2]);
+        let grey = (1.0 - c / 0.09).max(0.0).powi(2);
+        let z = zones(lab[0]);
+        for k in 0..3 {
+            let w = (z[k] * grey) as f64;
+            acc[k][0] += w * lab[1] as f64;
+            acc[k][1] += w * lab[2] as f64;
+            acc[k][2] += w;
+            all[k] += z[k] as f64;
+        }
+    }
+    std::array::from_fn(|k| {
+        let w = acc[k][2];
+        if w < 1e-6 { ([0.0, 0.0], 0.0) } else { ([(acc[k][0] / w) as f32, (acc[k][1] / w) as f32], (w / all[k].max(1e-6)) as f32) }
+    })
+}
+
+/// The Temp/Tint values (−100..100) of each tonal range that take back `strength` (0..1) of the cast
+/// [`measure_cast`] found; ranges the photo barely has near-neutral colours in keep a weaker shift, and a range
+/// with none gets 0.
+pub fn auto_shifts(measured: &[([f32; 2], f32); 3], strength: f32) -> [CastShift; 3] {
+    measured.map(|([a, b], cover)| {
+        // trust a range fully once a fifth of it is near grey
+        let trust = smooth(0.0, 0.2, cover) * strength;
+        let v = |x: f32| ((-x * trust / SHIFT_AT_100 * 100.0).clamp(-100.0, 100.0) as f64).round();
+        CastShift { temp: v(b), tint: v(a) }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lightcraft_color::perceptual::{lab_to_lch, lch_to_lab};
+
+    fn ops(f: impl FnOnce(&mut ColorCast)) -> CastOps {
+        let mut s = DevelopSettings::default();
+        f(&mut s.cast);
+        CastOps::new(&s).expect("active")
+    }
+
+    fn lch(l: f32, c: f32, h: f32) -> [f32; 3] {
+        lch_to_lab([l, c, h.to_radians()])
+    }
+
+    fn chroma(lab: [f32; 3]) -> f32 {
+        lab[1].hypot(lab[2])
+    }
+
+    fn hue(lab: [f32; 3]) -> f32 {
+        lab_to_lch(lab)[2].to_degrees().rem_euclid(360.0)
+    }
+
+    #[test]
+    fn neutral_settings_and_bw_have_no_stage() {
+        assert!(CastOps::new(&DevelopSettings::default()).is_none());
+        let mut s = DevelopSettings::default();
+        s.cast.warm = -40.0;
+        s.treatment = lightcraft_develop::Treatment::Bw;
+        assert!(CastOps::new(&s).is_none(), "black and white has no colour to calm");
+        s.treatment = lightcraft_develop::Treatment::Color;
+        s.set_section_enabled("cast", false);
+        assert!(CastOps::new(&s).is_none(), "the section's eye switches it off");
+    }
+
+    #[test]
+    fn calming_warm_colours_quiets_yellow_and_leaves_blue() {
+        let o = ops(|c| c.warm = -60.0);
+        let yellow = lch(0.8, 0.12, 85.0);
+        let blue = lch(0.5, 0.12, 250.0);
+        assert!(chroma(o.apply(yellow, yellow)) < chroma(yellow) * 0.75, "yellow calms");
+        assert!((chroma(o.apply(blue, blue)) - chroma(blue)).abs() < 1e-4, "blue keeps its chroma");
+        // hue and lightness stay: only the strength of the colour changes
+        let out = o.apply(yellow, yellow);
+        assert!((hue(out) - 85.0).abs() < 0.5 && (out[0] - yellow[0]).abs() < 1e-6);
+    }
+
+    #[test]
+    fn shadow_shift_moves_shadows_more_than_highlights_and_keeps_black() {
+        let o = ops(|c| c.shadows.temp = -50.0);
+        let dark = lch(0.3, 0.0, 0.0);
+        let light = lch(0.9, 0.0, 0.0);
+        let black = [0.0, 0.0, 0.0];
+        let db = |x: [f32; 3]| o.apply(x, x)[2] - x[2];
+        assert!(db(dark) < -0.02, "shadows cool down: {}", db(dark));
+        assert!(db(light).abs() < db(dark).abs() * 0.1, "highlights barely move");
+        assert_eq!(o.apply(black, black), black, "black stays black");
+    }
+
+    #[test]
+    fn skin_protection_keeps_skin_out_of_the_shifts() {
+        let skin = lch(0.75, 0.08, 50.0);
+        let warm = ops(|c| c.highlights.temp = 60.0);
+        let kept = ops(|c| {
+            c.highlights.temp = 60.0;
+            c.skin = 100.0;
+        });
+        let moved = |o: CastOps| (o.apply(skin, skin)[2] - skin[2]).abs();
+        assert!(moved(kept) < moved(warm) * 0.2, "skin stays: {} vs {}", moved(kept), moved(warm));
+        // a grey wall at the same lightness takes the full shift
+        let grey = lch(0.75, 0.0, 0.0);
+        assert!((kept.apply(grey, grey)[2] - grey[2]) > 0.02);
+    }
+
+    #[test]
+    fn skin_protection_undoes_a_profiles_yellowing_of_skin() {
+        let o = ops(|c| c.skin = 100.0);
+        let before = lch(0.75, 0.08, 52.0);
+        let after_profile = lch(0.75, 0.085, 74.0);
+        let out = o.apply(after_profile, before);
+        assert!(hue(out) < 66.0, "skin comes back from yellow: {}", hue(out));
+        assert!(hue(out) >= 52.0 - 0.5, "but not past where it was");
+        // skin that is natural already stays as it is
+        let natural = lch(0.75, 0.08, 50.0);
+        let same = o.apply(natural, natural);
+        assert!((hue(same) - 50.0).abs() < 0.5);
+        // and colours that are not skin are left alone
+        let leaf = lch(0.6, 0.15, 135.0);
+        assert!((hue(o.apply(leaf, leaf)) - 135.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn auto_takes_back_a_measured_cast() {
+        // a uniformly yellow-tinted grey ramp: every range has the same cast
+        let mut img = Rgba8::new(64, 4);
+        for (i, p) in img.data.iter_mut().enumerate() {
+            let v = 30 + (i % 64) as u8 * 3;
+            *p = [v.saturating_add(12), v.saturating_add(6), v.saturating_sub(14), 255];
+        }
+        let m = measure_cast(&img);
+        let shifts = auto_shifts(&m, 1.0);
+        for s in &shifts {
+            assert!(s.temp < -10.0, "a yellow cast asks for a bluer temperature: {s:?}");
+        }
+        let mut st = DevelopSettings::default();
+        [st.cast.shadows, st.cast.midtones, st.cast.highlights] = shifts;
+        let o = CastOps::new(&st).expect("active");
+        for p in img.data.iter().step_by(7) {
+            let lin = lightcraft_color::SRGB
+                .to_space(&lightcraft_color::REC2020)
+                .apply_f32([p[0], p[1], p[2]].map(|v| lightcraft_color::transfer::srgb_to_linear(v as f32 / 255.0)));
+            let lab = oklab_from_2020(lin);
+            if lab[0] < 0.15 {
+                continue;
+            }
+            assert!(chroma(o.apply(lab, lab)) < chroma(lab) * 0.5, "the cast mostly goes: {lab:?}");
+        }
+    }
+
+    #[test]
+    fn invert3_round_trips() {
+        let m = [[0.6, 0.3, 0.1], [0.07, 0.9, 0.03], [0.02, 0.1, 0.88]];
+        let i = invert3(&m).expect("regular");
+        let v = [0.2, 0.5, 0.7];
+        let back = mul3(&i, mul3(&m, v));
+        assert!(back.iter().zip(v).all(|(a, b)| (a - b).abs() < 1e-5));
+        assert!(invert3(&[[1.0, 2.0, 3.0], [2.0, 4.0, 6.0], [0.0, 0.0, 1.0]]).is_none());
+    }
+}

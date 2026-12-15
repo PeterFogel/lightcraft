@@ -179,6 +179,11 @@ pub struct DevelopSettings {
     pub point_colors: Vec<PointColor>,
     pub bw_mix: BwMix,
     pub grading: ColorGrading,
+    /// Color Cast: calm or strengthen warm and cool colours, shift the cast of the shadows, midtones and highlights
+    /// on their own, and keep skin out of it. Not written while it is the default, so settings without it keep
+    /// their JSON and `hash64` (and every cached preview stays valid).
+    #[serde(skip_serializing_if = "ColorCast::is_default")]
+    pub cast: ColorCast,
     pub effects: Effects,
     pub vignette: Vignette,
     pub grain: Grain,
@@ -215,6 +220,7 @@ impl Default for DevelopSettings {
             point_colors: Vec::new(),
             bw_mix: BwMix::default(),
             grading: ColorGrading::default(),
+            cast: ColorCast::default(),
             effects: Effects::default(),
             vignette: Vignette::default(),
             grain: Grain::default(),
@@ -588,6 +594,38 @@ impl Default for ColorGrading {
 impl ColorGrading {
     pub fn is_neutral(&self) -> bool {
         [self.shadows, self.midtones, self.highlights, self.global].iter().all(|w| w.sat == 0.0 && w.lum == 0.0)
+    }
+}
+
+/// A cast shift of one tonal range: −100..100 each, temperature towards yellow (+) or blue (−), tint towards
+/// magenta (+) or green (−).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CastShift {
+    pub temp: f64,
+    pub tint: f64,
+}
+
+/// Color Cast, applied to the finished colour (after the profile, so it also calms a look's own cast): the
+/// chroma of warm (red–orange–yellow) and cool (green–cyan–blue) colours, −100..100 each, without moving
+/// white balance; a temperature/tint shift for the shadows, midtones and highlights on their own; and skin
+/// protection, 0..100, which keeps skin out of these shifts and pulls skin back from yellow (where the
+/// profile made it yellower, and gently where it is yellow already).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ColorCast {
+    pub warm: f64,
+    pub cool: f64,
+    pub shadows: CastShift,
+    pub midtones: CastShift,
+    pub highlights: CastShift,
+    pub skin: f64,
+}
+
+impl ColorCast {
+    /// Whether nothing is set (the stage changes nothing).
+    pub fn is_default(&self) -> bool {
+        *self == ColorCast::default()
     }
 }
 

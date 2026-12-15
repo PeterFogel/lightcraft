@@ -165,6 +165,44 @@ fn targeted(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Object(changed))
 }
 
+/// How much of the measured cast Color Cast's Auto takes back by default: a little warmth stays, so a room lit by
+/// lamps still looks lamp-lit rather than grey.
+pub const CAST_AUTO_STRENGTH: f64 = 0.85;
+
+/// Color Cast Auto: measure the cast of the shadows, midtones and highlights of the active photo as it renders
+/// without Color Cast's own shifts (its warm/cool and skin protection stay), and set each range's Temp and Tint
+/// to take it back.
+fn cast_auto(s: &mut Session, p: &Value) -> Result<Value> {
+    let c = "develop.castAuto";
+    let strength = p.get("strength").and_then(Value::as_f64).unwrap_or(CAST_AUTO_STRENGTH);
+    if !strength.is_finite() || !(0.0..=1.0).contains(&strength) {
+        return Err(bad(c, "strength must be between 0 and 1"));
+    }
+    let id = s.active().ok_or_else(|| bad(c, "no active photo"))?;
+    let src = s.source_now(id, SourceLevel::Thumb).map_err(|e| bad(c, e))?;
+    let info = s.source_info(id);
+    let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
+    if lightcraft_pipeline::colorops::is_bw_settings(&d) {
+        return Err(bad(c, "a black and white photo has no colour cast to remove"));
+    }
+    let mut probe = d.clone();
+    probe.cast.shadows = Default::default();
+    probe.cast.midtones = Default::default();
+    probe.cast.highlights = Default::default();
+    probe.set_section_enabled("cast", true);
+    let req = lightcraft_pipeline::RenderRequest::fit(PROBE_EDGE, PROBE_EDGE);
+    let img = lightcraft_pipeline::render(&src, &info, &probe, &req).image;
+    let measured = lightcraft_pipeline::cast::measure_cast(&img);
+    let [sh, mid, hi] = lightcraft_pipeline::cast::auto_shifts(&measured, strength as f32);
+    d.cast.shadows = sh;
+    d.cast.midtones = mid;
+    d.cast.highlights = hi;
+    d.set_section_enabled("cast", true);
+    s.set_develop(id, d, "Color Cast Auto")?;
+    let range = |x: lightcraft_develop::CastShift| json!({"temp": x.temp, "tint": x.tint});
+    Ok(json!({"shadows": range(sh), "midtones": range(mid), "highlights": range(hi)}))
+}
+
 fn index(p: &Value, c: &str) -> Result<usize> {
     super::index_req(p, "index", c)
 }
@@ -202,6 +240,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{target: curve|hue|sat|lum, x, y (normalized image coords), delta (slider units; point curves: output levels 0..255), channel?: parametric|master|red|green|blue (curve)} — adjusts the curve region / colour-mixer bands under the point; returns the changed controls",
             has_active,
             targeted
+        ),
+        cmd!(
+            "develop.castAuto",
+            "Remove Color Cast",
+            ["Photo"],
+            None,
+            "{strength?: 0..1 (default 0.85)} — measures the cast of the shadows, midtones and highlights of the active photo and sets Color Cast's Temp and Tint of each to take it back; returns the values",
+            has_active,
+            cast_auto
         ),
         cmd!("pointColor.delete", "Delete Point Color Sample", [], None, "{index}", has_active, |s, p| {
             let c = "pointColor.delete";

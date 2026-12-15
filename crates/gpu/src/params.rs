@@ -97,6 +97,14 @@ const FIELDS: &[(&str, usize)] = &[
     ("LUT_AMT", 1),
     ("LUT_MIN", 3),
     ("LUT_MAX", 3),
+    // Color Cast after the LUT (`lightcraft_pipeline::cast::CastOps`): on/off, warm and cool chroma, the
+    // shadows/midtones/highlights (a, b) shifts, skin protection, and output → Rec.2020 (`FinishParams::from_out`)
+    ("CAST", 1),
+    ("CAST_WARM", 1),
+    ("CAST_COOL", 1),
+    ("CAST_SHIFT", 6),
+    ("CAST_SKIN", 1),
+    ("CAST_FROM", 9),
     // soft proofing (matrix proofs; `ProofParams`): working → proof RGB, its luma, proof → output, warnings
     ("PROOF", 1),
     ("PROOF_M", 9),
@@ -338,6 +346,14 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
         p.f("LUT_AMT", *amount);
         p.fs("LUT_MIN", &l.domain_min);
         p.fs("LUT_MAX", &l.domain_max);
+    }
+    if let Some(c) = &fp.cast {
+        p.b("CAST", true);
+        p.f("CAST_WARM", c.warm);
+        p.f("CAST_COOL", c.cool);
+        p.fs("CAST_SHIFT", c.shift.as_flattened());
+        p.f("CAST_SKIN", c.skin);
+        p.fs("CAST_FROM", fp.from_out.as_flattened());
     }
     if let Some(pp) = fp.proof.as_ref().filter(|pp| pp.table.is_none()) {
         p.b("PROOF", true);

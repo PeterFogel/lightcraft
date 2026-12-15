@@ -18,6 +18,7 @@ pub enum Section {
     Mixer,
     BwMix,
     Grading,
+    Cast,
     Effects,
     Vignette,
     Grain,
@@ -40,6 +41,7 @@ impl Section {
             Section::Mixer => "Color Mixer",
             Section::BwMix => "B&W Mixer",
             Section::Grading => "Color Grading",
+            Section::Cast => "Color Cast",
             Section::Effects => "Effects",
             Section::Vignette => "Vignette",
             Section::Grain => "Grain",
@@ -246,6 +248,15 @@ controls! {
     "grading.global.lum" => grading.global.lum, "Global Luminance", Grading, -100, 100, 0, 1, 0, Centered;
     "grading.blending" => grading.blending, "Blending", Grading, 0, 100, 50, 1, 0, Plain;
     "grading.balance" => grading.balance, "Balance", Grading, -100, 100, 0, 1, 0, Centered;
+    "cast.warm" => cast.warm, "Warm Colors", Cast, -100, 100, 0, 1, 0, Gradient { from: "#7a7a7a", to: "#e0a030" };
+    "cast.cool" => cast.cool, "Cool Colors", Cast, -100, 100, 0, 1, 0, Gradient { from: "#7a7a7a", to: "#3a80e0" };
+    "cast.shadows.temp" => cast.shadows.temp, "Shadows Temp", Cast, -100, 100, 0, 1, 0, Temp;
+    "cast.shadows.tint" => cast.shadows.tint, "Shadows Tint", Cast, -100, 100, 0, 1, 0, Tint;
+    "cast.midtones.temp" => cast.midtones.temp, "Midtones Temp", Cast, -100, 100, 0, 1, 0, Temp;
+    "cast.midtones.tint" => cast.midtones.tint, "Midtones Tint", Cast, -100, 100, 0, 1, 0, Tint;
+    "cast.highlights.temp" => cast.highlights.temp, "Highlights Temp", Cast, -100, 100, 0, 1, 0, Temp;
+    "cast.highlights.tint" => cast.highlights.tint, "Highlights Tint", Cast, -100, 100, 0, 1, 0, Tint;
+    "cast.skin" => cast.skin, "Protect Skin", Cast, 0, 100, 0, 1, 0, Gradient { from: "#7a7a7a", to: "#d89a78" };
     "effects.texture" => effects.texture, "Texture", Effects, -100, 100, 0, 1, 0, Centered;
     "effects.clarity" => effects.clarity, "Clarity", Effects, -100, 100, 0, 1, 0, Centered;
     "effects.dehaze" => effects.dehaze, "Dehaze", Effects, -100, 100, 0, 1, 0, Centered;

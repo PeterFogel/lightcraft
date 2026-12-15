@@ -175,6 +175,10 @@ pub fn mask_terms(j: &LocalAdjustments) -> [f32; MASK_TERMS] {
 pub struct FinishParams {
     /// A LUT profile and its amount (0..2), applied to the display-encoded colour.
     pub lut: Option<(std::sync::Arc<crate::lut::Lut3d>, f32)>,
+    /// Color Cast, after the LUT profile ([`crate::cast`]), and the output primaries → linear Rec.2020 matrix it
+    /// reads the finished colour with (the inverse of `to_out`).
+    pub cast: Option<crate::cast::CastOps>,
+    pub from_out: [[f32; 3]; 3],
     pub tone: ToneMap,
     /// Process V4's calibrated Contrast and Blacks on the camera-look path, applied after
     /// the tone map (`None`: another process or path, or both at 0; see [`crate::light_v3`]).
@@ -264,8 +268,13 @@ impl FinishParams {
         let grain = if effects && finite_frame { GrainModel::new(s, px_per_long, draft) } else { None };
         let calibration = s.section_enabled("calibration");
         let peak = s.hdr.peak();
+        let to_out = space.from_working();
+        let from_out = crate::cast::invert3(&to_out);
         FinishParams {
             peak,
+            // (an output matrix without an inverse cannot be read back: no Color Cast rather than a wrong one)
+            cast: crate::cast::CastOps::new(s).filter(|_| from_out.is_some()),
+            from_out: from_out.unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
             calib: if calibration { crate::colorops::calibration_matrix(&s.calibration) } else { None },
             shadow_tint: if calibration { (s.calibration.shadows_tint / 100.0) as f32 } else { 0.0 },
             tone: base_tone(s, info, peak),
@@ -275,7 +284,7 @@ impl FinishParams {
             curves: curve_luts(&s.curve),
             refine_sat: (s.curve.refine_saturation / 100.0).clamp(0.0, 1.0) as f32,
             vig: if effects { vignette(s) } else { None },
-            to_out: space.from_working(),
+            to_out,
             out_luma: space.luma(),
             out_trc: space.trc(),
             proof: None,
@@ -312,6 +321,10 @@ impl FinishParams {
     /// included (see [`crate::DisplaySpace`]).
     pub fn for_display(&mut self, d: &crate::DisplaySpace, proof: Option<crate::Proof>) {
         self.to_out = d.from_working;
+        match crate::cast::invert3(&d.from_working) {
+            Some(m) => self.from_out = m,
+            None => self.cast = None,
+        }
         self.out_luma = d.luma;
         self.out_trc = OutputTrc::Srgb;
         self.proof = proof.map(|pr| pr.params_display(d));
@@ -655,23 +668,73 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
                 },
                 None => {}
             }
-            let e = match &p_lut {
-                Some((l, k)) if hdr => {
-                    // the LUT sees SDR values; the part above SDR white is carried over
-                    let c = e.map(|v| v.clamp(0.0, 1.0));
-                    let m = l.apply(c);
-                    [e[0] + (m[0] - c[0]) * k, e[1] + (m[1] - c[1]) * k, e[2] + (m[2] - c[2]) * k]
-                }
-                Some((l, k)) => {
-                    let m = l.apply(e.map(|v| v.clamp(0.0, 1.0)));
-                    [e[0] + (m[0] - e[0]) * k, e[1] + (m[1] - e[1]) * k, e[2] + (m[2] - e[2]) * k]
-                }
-                None => e,
-            };
+            let e = look(fp, p_lut.as_ref(), e, hdr, exact, srgb);
             *px = store(vx_u + x, vy_u + y, warn.unwrap_or(e));
         }
     });
     out
+}
+
+/// The look on the encoded colour: the LUT profile, then Color Cast ([`crate::cast`]), which also sees the colour
+/// before the profile.
+#[inline]
+fn look(
+    fp: &FinishParams,
+    p_lut: Option<&(std::sync::Arc<crate::lut::Lut3d>, f32)>,
+    e: [f32; 3],
+    hdr: bool,
+    exact: bool,
+    srgb: &[f32; SRGB_LUT_N + 1],
+) -> [f32; 3] {
+    let pre_lut = e;
+    let e = match p_lut {
+        Some((l, k)) if hdr => {
+            // the LUT sees SDR values; the part above SDR white is carried over
+            let c = e.map(|v| v.clamp(0.0, 1.0));
+            let m = l.apply(c);
+            [e[0] + (m[0] - c[0]) * k, e[1] + (m[1] - c[1]) * k, e[2] + (m[2] - c[2]) * k]
+        }
+        Some((l, k)) => {
+            let m = l.apply(e.map(|v| v.clamp(0.0, 1.0)));
+            [e[0] + (m[0] - e[0]) * k, e[1] + (m[1] - e[1]) * k, e[2] + (m[2] - e[2]) * k]
+        }
+        None => e,
+    };
+    match &fp.cast {
+        Some(ops) => cast_encoded(ops, fp, e, pre_lut, hdr, exact, srgb),
+        None => e,
+    }
+}
+
+/// Color Cast on an sRGB-curve-encoded colour in the output primaries (`pre`: the same before the LUT profile),
+/// encoded back the way the per-pixel stage encodes (`exact`, `hdr`).
+#[inline]
+fn cast_encoded(
+    ops: &crate::cast::CastOps,
+    fp: &FinishParams,
+    e: [f32; 3],
+    pre: [f32; 3],
+    hdr: bool,
+    exact: bool,
+    srgb: &[f32; SRGB_LUT_N + 1],
+) -> [f32; 3] {
+    use lightcraft_color::transfer::srgb_to_linear;
+    let top = if hdr { f32::MAX } else { 1.0 };
+    let lin = |v: [f32; 3]| v.map(|x| srgb_to_linear(x.clamp(0.0, top)));
+    let c = lin(e);
+    let p = if pre == e { c } else { lin(pre) };
+    let out = ops.apply_linear(c, p, &fp.from_out, &fp.to_out);
+    // the shift may leave the gamut: back in towards the colour's luminance, as the gamut map does
+    let (out, _) = gamut_map_to(out, fp.out_luma, fp.peak);
+    out.map(|v| {
+        if hdr && v > 1.0 {
+            linear_to_srgb(v)
+        } else if exact {
+            linear_to_srgb(v.clamp(0.0, 1.0))
+        } else {
+            encode_srgb(srgb, v)
+        }
+    })
 }
 
 #[inline]

@@ -30,6 +30,11 @@ impl ColorOps {
     }
 }
 
+/// Whether `s` renders in black and white (B&W treatment or a monochrome profile).
+pub fn is_bw_settings(s: &DevelopSettings) -> bool {
+    s.treatment == lightcraft_develop::Treatment::Bw || s.profile.id == "lc.mono" || s.profile.id.starts_with("lc.bw.")
+}
+
 /// How much of V6's tint the global colour-grading wheel keeps under V13.
 pub const GLOBAL_WHEEL_V13: f32 = 0.45;
 
