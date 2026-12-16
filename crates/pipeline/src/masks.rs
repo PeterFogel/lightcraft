@@ -506,6 +506,17 @@ impl SegGrid {
         top * (1.0 - ty) + bot * ty
     }
 
+    /// The map's depths (0 nearest … 1 farthest), row by row, and its side.
+    pub(crate) fn depths(&self) -> (usize, Vec<f32>) {
+        (self.side, self.logits.iter().map(|l| SegMask::depth_of(*l)).collect())
+    }
+
+    /// Output pixels per grid row and along the photo's long edge (the photo as shot, uncropped).
+    pub(crate) fn row_and_long_px(&self, frame: &Frame, w: usize) -> (f64, f64) {
+        let px = frame.px_per_long(w) / frame.ow.max(frame.oh).max(1e-9);
+        ((self.r[3] - self.r[1]) * frame.oh * px / self.side.max(1) as f64, frame.ow.max(frame.oh) * px)
+    }
+
     /// Output pixels per grid cell (the longer side of a cell: the grid is square over a
     /// rectangle).
     pub(crate) fn cell_px(&self, frame: &Frame, w: usize) -> f64 {

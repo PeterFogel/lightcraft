@@ -344,7 +344,7 @@ pub fn apply_with(
     let origin = frame.view.map_or((0, 0), |v| (at(v.x), at(v.y)));
     let r = radius_px(s, px_per_long);
     if r >= 0.5
-        && let Some((mut sigma, cell)) = crate::timed("lens blur depth", || depth_coc(img, s, frame, mattes))
+        && let Some((mut sigma, cell, r)) = crate::timed("lens blur depth", || depth_coc(img, s, frame, mattes, r))
     {
         snap_depth_edges(&mut sigma, w, h, ((cell / 2.0).round() as usize).max(SNAP_REACH));
         let coc: Vec<f32> = sigma.iter().map(|v| v.abs()).collect();
@@ -408,20 +408,97 @@ pub fn apply_with(
     }
 }
 
-/// How fast the blur grows with depth, at Transition 0 and 100, as a share of the way from the
-/// sharp band to the photo's farthest (or nearest) depth: at the default 50 (1) the blur grows in
-/// step with the depth (in the map's units, as a lens's circle of confusion grows with the
-/// difference of inverse distances, which the map is) and is full only at the photo's far end;
-/// lower, it is full sooner (a sharper cut); higher, it never quite is.
+/// How much faster or slower than the virtual lens's the blur grows with depth, at Transition 0
+/// and 100 (the divisor of its growth: at the default 50 it is 1, the lens's own).
 const DEPTH_GROWTH: (f32, f32) = (0.15, 1.85);
 
+/// The virtual lens's aperture (entrance pupil) diameter at Blur Amount 50, in metres: about a
+/// 400 mm lens at f/2.8 (or a 300 mm at f/2), a wildlife or sports lens's shallow focus. It grows
+/// with the square of the amount (Amount 100: four times as wide).
+const APERTURE: f64 = 0.157;
+/// The height of the camera above the ground the scene's scale is read from ([`depth_scale`]): a
+/// standing photographer's.
+const CAMERA_HEIGHT: f64 = 1.6;
+/// Without a ground to read the scale from: how wide the photo's long edge is taken to be at the
+/// scene's nearest depth, in metres.
+const NEAR_FIELD: f64 = 2.0;
+/// [`depth_scale`]: the least share of the map that must be ground for its slope to be trusted.
+const GROUND_SHARE: f32 = 0.05;
+
+/// How large a circle of confusion one unit of depth (the whole map's range) is, as a radius in
+/// output pixels per metre of aperture: the lens equation needs the scene's real size, which a
+/// relative depth map does not have.
+///
+/// A lens of aperture `D` focused at distance `s` renders a point at distance `z` as a disc of
+/// diameter `D · |1/z − 1/s| · s / W(s)` of the frame, `W(s)` the width of the scene the frame
+/// spans at `s`. The map is linear in `1/z`, so the disc grows linearly with the map's depth
+/// difference, by a factor that depends only on how many metres a pixel spans somewhere.
+/// The ground gives that: for a camera `h` above a level ground, the ground's inverse depth grows
+/// linearly down the picture, and one pixel row of it is `h` over the scene's width there. So a
+/// depth difference worth `n` rows of ground is a disc `n · D / h` pixels across, whatever the
+/// focal length or the map's unknown scale and offset.
+///
+/// Returns the radius per unit of depth per metre of aperture (pixels), from the ground's slope
+/// where the map has a ground ([`GROUND_SHARE`]), else from [`NEAR_FIELD`].
+fn depth_scale(grid: &masks::SegGrid, frame: &Frame, w: usize) -> f64 {
+    let (row_px, long_px) = grid.row_and_long_px(frame, w);
+    let fallback = 0.5 * long_px / NEAR_FIELD;
+    let (side, d) = grid.depths();
+    const K: usize = 4;
+    let n = side / K;
+    if n < 8 || d.len() < side * side {
+        return fallback;
+    }
+    // nearness (1 nearest), on a grid coarse enough to smooth the map's noise
+    let mut q = vec![0f32; n * n];
+    for (i, v) in q.iter_mut().enumerate() {
+        let (cx, cy) = (i % n, i / n);
+        let mut sum = 0.0;
+        for y in cy * K..(cy + 1) * K {
+            for x in cx * K..(cx + 1) * K {
+                sum += 1.0 - d[y * side + x];
+            }
+        }
+        *v = sum / (K * K) as f32;
+    }
+    // ground: nearer downwards, steadily (a plane), and not sideways (a wall)
+    let mut slopes = Vec::new();
+    for y in 1..n - 1 {
+        for x in 1..n - 1 {
+            let c = q[y * n + x];
+            let gy = (q[(y + 1) * n + x] - q[(y - 1) * n + x]) / 2.0;
+            let gx = (q[y * n + x + 1] - q[y * n + x - 1]) / 2.0;
+            let bend = (q[(y + 1) * n + x] + q[(y - 1) * n + x] - 2.0 * c).abs();
+            if c > 0.02 && c < 0.98 && gy > 0.002 && gx.abs() < 0.5 * gy && bend < 0.5 * gy {
+                slopes.push(gy);
+            }
+        }
+    }
+    let share = slopes.len() as f32 / ((n - 2) * (n - 2)) as f32;
+    slopes.sort_by(f32::total_cmp);
+    let at = |p: f32| slopes.get(((slopes.len().saturating_sub(1)) as f32 * p) as usize).copied().unwrap_or(0.0);
+    let (lo, mid, hi) = (at(0.25), at(0.5), at(0.75));
+    let ground = share >= GROUND_SHARE && mid > 0.0 && (hi - lo) < mid;
+    let scale = if ground {
+        // nearness per output pixel row
+        let per_px = f64::from(mid) / K as f64 / row_px.max(1e-9);
+        0.5 / CAMERA_HEIGHT / per_px
+    } else {
+        fallback
+    };
+    if scale.is_finite() { scale.clamp(fallback / 8.0, fallback * 8.0) } else { fallback }
+}
+
 /// With a depth map ([`lightcraft_develop::LensBlur::depth`]): each pixel's circle of confusion
-/// (−1..1: below 0 in front of the focus, above 0 behind it) from its distance in depth from the focal plane (`focal_distance` ± `focal_range` / 2),
-/// growing in step with it as a lens's does ([`DEPTH_GROWTH`]); its edges snapped to the photo's
-/// (the map is coarser than the photo). A chosen In Focus mask (e.g. the subject Find Subject
-/// selected) stays sharp whatever its depth, then the Focus and Blur brushes have the last word.
-/// `None` without a map.
-fn depth_coc(img: &Rgb32f, s: &DevelopSettings, frame: &Frame, mattes: Option<&Mattes>) -> Option<(Vec<f32>, f32)> {
+/// (−1..1 of the returned radius: below 0 in front of the focus, above 0 behind it) from its
+/// distance in depth from the focal plane (`focal_distance` ± `focal_range` / 2), growing in step
+/// with it as a lens's does, at the size a real lens of Blur Amount's aperture would give it in
+/// this scene ([`depth_scale`]; never more than `cap`, the amount's radius without a map). Its
+/// edges are snapped to the photo's (the map is coarser than the photo). A chosen In Focus mask
+/// (e.g. the subject Find Subject selected) stays sharp whatever its depth, then the Focus and
+/// Blur brushes have the last word. Also returns the map's cell size and the radius in output
+/// pixels. `None` without a map.
+fn depth_coc(img: &Rgb32f, s: &DevelopSettings, frame: &Frame, mattes: Option<&Mattes>, cap: f32) -> Option<(Vec<f32>, f32, f32)> {
     let b = &s.lens_blur;
     let grid = masks::SegGrid::new(b.depth.as_ref()?)?;
     let (w, h) = (img.width, img.height);
@@ -431,12 +508,18 @@ fn depth_coc(img: &Rgb32f, s: &DevelopSettings, frame: &Frame, mattes: Option<&M
     let pct = |v: f64| if v.is_finite() { (v / 100.0).clamp(0.0, 1.0) as f32 } else { 0.0 };
     let (focal, half) = (pct(b.focal_distance), pct(b.focal_range) / 2.0);
     let t = pct(b.transition);
-    let farthest = (focal - half).max(1.0 - focal - half).max(0.05);
-    let reach = farthest * (DEPTH_GROWTH.0 + (DEPTH_GROWTH.1 - DEPTH_GROWTH.0) * t);
+    let growth = DEPTH_GROWTH.0 + (DEPTH_GROWTH.1 - DEPTH_GROWTH.0) * t;
+    let aperture = APERTURE * (b.amount.clamp(0.0, 100.0) / 50.0).powi(2);
+    // the radius a depth difference of the whole map's range gets, and the largest drawn
+    let full = (depth_scale(&grid, frame, w) * aperture) as f32 / growth;
+    let r = full.min(cap);
+    if !r.is_finite() || r < 0.25 {
+        return Some((vec![0.0; w * h], grid.cell_px(frame, w) as f32, 0.0));
+    }
     let log_l = img.map(crate::local::log_lum);
     // signed: in front of the focus below 0, behind it above (shifted by 1 for the map's edges,
     // which take values of 0 and up)
-    let signed = |d: f32| (((d - focal).abs() - half).max(0.0) / reach).min(1.0) * if d < focal { -1.0 } else { 1.0 };
+    let signed = |d: f32| (((d - focal).abs() - half).max(0.0) * full / r).min(1.0) * if d < focal { -1.0 } else { 1.0 };
     let mut sigma = masks::depth_plane(&grid, frame, w, h, img, |d| 1.0 + signed(d));
     sigma.data.iter_mut().for_each(|v| *v -= 1.0);
     let cell = grid.cell_px(frame, w);
@@ -455,7 +538,7 @@ fn depth_coc(img: &Rgb32f, s: &DevelopSettings, frame: &Frame, mattes: Option<&M
         // (blurred as what lies behind, where the map has it in focus)
         sigma.data.iter_mut().zip(&bl.data).for_each(|(c, b)| *c = c.signum() * c.abs().max(b.clamp(0.0, 1.0)));
     }
-    Some((sigma.data.into_iter().map(|c| if c.is_finite() { c.clamp(-1.0, 1.0) } else { 0.0 }).collect(), cell as f32))
+    Some((sigma.data.into_iter().map(|c| if c.is_finite() { c.clamp(-1.0, 1.0) } else { 0.0 }).collect(), cell as f32, r))
 }
 
 /// [`snap_depth_edges`]: the least reach (output pixels) ...

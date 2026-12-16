@@ -101,11 +101,20 @@ fn lens_blur_by_depth_blurs_more_the_farther_from_the_focus() {
     assert!(detail(&near, 0.6, 0.95) > 2.0 * detail(&near, 0.05, 0.4), "near focus: {} vs {}", detail(&near, 0.6, 0.95), detail(&near, 0.05, 0.4));
     let far = blurred(far_on_top(), 100.0, 0.0);
     assert!(detail(&far, 0.05, 0.4) > 2.0 * detail(&far, 0.6, 0.95), "far focus");
-    // depth growing smoothly up the photo, focused at the bottom: at the default Transition the
-    // blur grows all the way up, as a lens's does, not full half way
+    // depth growing smoothly up the photo (a ground running away), focused at the bottom: the blur
+    // grows all the way up, as a lens's does, not full half way (at an amount whose lens stays
+    // under the largest blur drawn)
     const SIDE: usize = 32;
+    let (bw, bh) = (600, 400);
+    let big = Arc::new(Rgb32f::from_fn(bw, bh, |x, y| if noise(x, y) { [0.6; 3] } else { [0.05; 3] }));
     let ramp: Vec<f32> = (0..SIDE * SIDE).map(|i| 1.0 - (i / SIDE) as f32 / (SIDE - 1) as f32).collect();
-    let soft = blurred(SegMask::from_depth(SIDE, &ramp), 0.0, lightcraft_develop::LensBlur::default().transition);
+    let mut s = DevelopSettings::default();
+    s.lens_blur.enabled = true;
+    s.lens_blur.amount = 25.0;
+    s.lens_blur.focal_distance = 0.0;
+    s.lens_blur.focal_range = 0.0;
+    s.lens_blur.depth = Some(SegMask::from_depth(SIDE, &ramp));
+    let soft = render(&big, &info, &s, &RenderRequest::fit(bw, bh)).image;
     let (top, mid, bottom) = (detail(&soft, 0.05, 0.25), detail(&soft, 0.4, 0.6), detail(&soft, 0.8, 0.95));
     assert!(bottom > mid && mid > top, "the blur grows with depth: {bottom} > {mid} > {top}");
 }
@@ -159,6 +168,27 @@ fn lens_blur_by_depth_spreads_what_is_nearer_over_what_is_behind() {
     let dark = past_edge(&render(&src, &SourceInfo::default(), &DevelopSettings::default(), &req).image);
     assert!(near > dark + 30.0, "a blurred foreground spreads over the focus: {near} vs {dark}");
     assert!(far < dark + 10.0, "a blurred background stays behind it: {far} vs {dark}");
+}
+
+#[test]
+fn lens_blur_by_depth_blurs_the_background_less_focused_farther_away() {
+    // as with a lens: focused on something half way back, the far background is nearer the focus
+    // in inverse distance, so it blurs less than when the focus is at the nearest depth
+    const W: usize = 600;
+    const H: usize = 400;
+    let noise = |x: usize, y: usize| ((x * 7919 + y * 104_729) ^ (x * y * 31)).wrapping_mul(2_654_435_761) >> 13 & 1 == 0;
+    let src = Arc::new(Rgb32f::from_fn(W, H, |x, y| if noise(x, y) { [0.6; 3] } else { [0.05; 3] }));
+    let at = |focal: f64| {
+        let mut s = DevelopSettings::default();
+        s.lens_blur.enabled = true;
+        s.lens_blur.amount = 20.0;
+        s.lens_blur.focal_distance = focal;
+        s.lens_blur.focal_range = 0.0;
+        s.lens_blur.depth = Some(far_on_top());
+        detail(&render(&src, &SourceInfo::default(), &s, &RenderRequest::fit(W, H)).image, 0.05, 0.4)
+    };
+    let (near, half_way) = (at(0.0), at(50.0));
+    assert!(half_way > 1.3 * near, "the far half keeps more detail focused half way: {half_way} vs {near}");
 }
 
 /// A pale sky and, in the middle, a near subject patterned with dark spots and pale patches as light

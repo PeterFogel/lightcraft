@@ -18,7 +18,7 @@ fn active(s: &Session, c: &str) -> Result<PhotoId> {
 /// Modify the active photo's settings with `f` and commit (or preview during an interaction).
 /// How deep a band stays sharp when Lens Blur first uses a depth map (Focal Range): the depth of the
 /// photo's near part, within these.
-const DEPTH_FOCAL_RANGE: (f64, f64) = (5.0, 40.0);
+const DEPTH_FOCAL_RANGE: (f64, f64) = (5.0, 15.0);
 /// ... and when the focus is at a point (clicked, or where the camera focused): a thin band, as a
 /// lens's depth of field is, so the blur starts right in front of and behind what is in focus.
 const DEPTH_FOCAL_POINT_RANGE: f64 = 10.0;
