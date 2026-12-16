@@ -190,3 +190,38 @@ fn preset_fit_exposure_follows_each_photo() {
     s.execute("preset.apply", &json!({"id": preset, "fitExposure": true})).unwrap();
     assert!(develop(&s, ids[0]).light.exposure > develop(&s, ids[1]).light.exposure + 1.0);
 }
+
+/// The edited photo's Color Cast correction travels as a distance from what Remove Color Cast would do: a
+/// follower under warmer light is pulled cooler than one under the same light, and a deliberate warmth the
+/// edited photo kept stays on the neutral one.
+#[test]
+fn color_cast_is_fitted_to_each_photo() {
+    let (mut s, ids) = shoot(&[
+        Shot { minute: 0, stops: 0.0, level: 0.18, as_shot: (5200.0, 2.0) },
+        Shot { minute: 1, stops: 0.0, level: 0.18, as_shot: (5200.0, 2.0) },
+        Shot { minute: 2, stops: 0.0, level: 0.18, as_shot: (5200.0, 2.0) },
+    ]);
+    let (teacher, same, warmer) = (ids[0], ids[1], ids[2]);
+    // the third shot is lamp-lit: warmer pixels under the same camera white
+    let mut img = lightcraft_raster::Rgb32f::new(48, 32);
+    for (i, px) in img.data.iter_mut().enumerate() {
+        let v = 0.18 * (0.4 + 1.2 * ((i % 48) as f32 / 48.0));
+        *px = [v * 1.25, v, v * 0.75];
+    }
+    let img = std::sync::Arc::new(img);
+    let info = s.source_info(warmer);
+    s.media.insert_with_info(warmer, SourceLevel::Thumb, img.clone(), info.clone());
+    s.media.insert_with_info(warmer, SourceLevel::Preview, img, info);
+    edit(&mut s, teacher, |d| {
+        d.cast.midtones.temp = 20.0;
+        d.cast.warm = -30.0;
+    });
+    select(&mut s, &ids);
+    let r = s.execute("develop.matchEdited", &json!({})).unwrap();
+    assert_eq!(r["changed"], 2, "{r}");
+    assert!(r["matched"].as_array().unwrap().iter().all(|m| m["castFitted"] == true), "{r}");
+    let (t, a, b) = (develop(&s, teacher), develop(&s, same), develop(&s, warmer));
+    assert_eq!(a.cast.warm, t.cast.warm, "the look travels");
+    assert!((a.cast.midtones.temp - t.cast.midtones.temp).abs() <= 2.0, "the same light keeps the same correction: {:?}", a.cast);
+    assert!(b.cast.midtones.temp < a.cast.midtones.temp - 10.0, "warmer light is pulled cooler: {:?} vs {:?}", b.cast, a.cast);
+}

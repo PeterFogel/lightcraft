@@ -19,7 +19,7 @@
 use std::collections::HashMap;
 
 use lightcraft_catalog::{Op, PhotoId};
-use lightcraft_develop::{DevelopSettings, SettingsGroup, WbMode, WbScale, WhiteBalance, controls};
+use lightcraft_develop::{CastShift, DevelopSettings, SettingsGroup, WbMode, WbScale, WhiteBalance, controls};
 use lightcraft_pipeline::SourceInfo;
 use serde_json::{Value, json};
 
@@ -32,6 +32,8 @@ pub(crate) const LABEL: &str = "Match Edited Photos";
 
 /// Edited photos averaged for each photo's exposure.
 const NEAREST: usize = 3;
+/// The long edge of the renders Color Cast's fit measures (as Color Cast Auto's).
+const CAST_PROBE_EDGE: usize = 384;
 
 /// What a photo is compared and fitted by.
 #[derive(Clone, Copy, Debug, Default)]
@@ -149,6 +151,60 @@ fn carry_wb(
     true
 }
 
+/// The Temp/Tint Color Cast Auto would give each tonal range of this photo under these settings (its own tonal
+/// shifts left out), or `None` when the pixels can't be read now or the photo is black and white.
+fn cast_auto_of(s: &mut Session, id: PhotoId, d: &DevelopSettings) -> Option<[CastShift; 3]> {
+    if lightcraft_pipeline::colorops::is_bw_settings(d) {
+        return None;
+    }
+    let src = s.source_now(id, SourceLevel::Thumb).ok()?;
+    let info = s.source_info(id);
+    let mut probe = d.clone();
+    probe.cast.shadows = CastShift::default();
+    probe.cast.midtones = CastShift::default();
+    probe.cast.highlights = CastShift::default();
+    probe.set_section_enabled("cast", true);
+    let req = lightcraft_pipeline::RenderRequest::fit(CAST_PROBE_EDGE, CAST_PROBE_EDGE);
+    let img = lightcraft_pipeline::render(&src, &info, &probe, &req).image;
+    let measured = lightcraft_pipeline::cast::measure_cast(&img);
+    Some(lightcraft_pipeline::cast::auto_shifts(&measured, super::color::CAST_AUTO_STRENGTH as f32))
+}
+
+/// Color Cast's tonal shifts fitted to this photo: the edited photo's correction stays the same distance from
+/// what Auto would do, so a photo under warmer lamps gets a stronger pull and one in daylight none, while a
+/// deliberate tint the edited photo kept stays.
+fn fit_cast(
+    s: &mut Session,
+    teacher: (PhotoId, &DevelopSettings),
+    id: PhotoId,
+    d: &mut DevelopSettings,
+    cache: &mut HashMap<PhotoId, Option<[CastShift; 3]>>,
+) -> bool {
+    let (tid, t) = teacher;
+    let shifts = |c: &lightcraft_develop::ColorCast| [c.shadows, c.midtones, c.highlights];
+    if !t.section_enabled("cast") || shifts(&t.cast).iter().all(|x| *x == CastShift::default()) {
+        return false;
+    }
+    let t_auto = match cache.get(&tid) {
+        Some(a) => *a,
+        None => {
+            let a = cast_auto_of(s, tid, t);
+            cache.insert(tid, a);
+            a
+        }
+    };
+    let (Some(t_auto), Some(p_auto)) = (t_auto, cast_auto_of(s, id, d)) else { return false };
+    let own = shifts(&t.cast);
+    let fit = |k: usize| {
+        let v = |t: f64, ta: f64, pa: f64| (t + pa - ta).clamp(-100.0, 100.0).round();
+        CastShift { temp: v(own[k].temp, t_auto[k].temp, p_auto[k].temp), tint: v(own[k].tint, t_auto[k].tint, p_auto[k].tint) }
+    };
+    d.cast.shadows = fit(0);
+    d.cast.midtones = fit(1);
+    d.cast.highlights = fit(2);
+    true
+}
+
 fn ids_param(p: &Value, key: &str, c: &str) -> Result<Option<Vec<PhotoId>>> {
     match p.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -227,6 +283,7 @@ fn match_edited(s: &mut Session, p: &Value) -> Result<Value> {
 
     let groups = SettingsGroup::default_copy();
     let (mut ops, mut matched, mut kept_wb) = (Vec::new(), Vec::new(), Vec::new());
+    let mut cast_cache = HashMap::new();
     for id in &followers {
         let (Some((pf, p_info, auto)), Some(own)) = (known.get(id), s.develop_of(*id)) else { continue };
         let mut ranked: Vec<(f64, PhotoId)> = teachers.iter().filter_map(|t| known.get(t).map(|(tf, ..)| (distance(tf, pf), *t))).collect();
@@ -250,7 +307,8 @@ fn match_edited(s: &mut Session, p: &Value) -> Result<Value> {
         if weights > 0.0 {
             controls::set(&mut d, "light.exposure", (sum / weights).clamp(-5.0, 5.0));
         }
-        matched.push(json!({"id": id.0, "from": nearest.0, "exposure": d.light.exposure}));
+        let cast_fitted = fit_cast(s, (nearest, &t), *id, &mut d, &mut cast_cache);
+        matched.push(json!({"id": id.0, "from": nearest.0, "exposure": d.light.exposure, "castFitted": cast_fitted}));
         ops.extend(s.develop_op(*id, d, LABEL));
     }
     let n = ops.len();
@@ -272,7 +330,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Match Edited Photos",
         ["Photo"],
         None,
-        "{ids?, from?: [photo ids] (default: the edited ones among the photos), exposureFromCamera?: 0..1 (default 0: the share of the exposure change decided by the light the camera gathered (shutter, aperture, ISO); the rest by each photo's brightness), whiteBalance?: followCamera (default: keep the edited photo's offset from the camera's white) | copy (the same numbers)} — the photos not edited yet (the selection, else the active photo) take the settings of the most similar edited one (capture time, brightness, camera white; not crop, masks or spot removal), with exposure and white balance fitted to each photo; one undo step. A photo matched this way teaches once it is edited by hand → {changed, from: teacher ids, matched: [{id, from, exposure}], unread: ids whose pixels could not be read (matched by metadata only), keptWhiteBalance: ids that kept their own white balance (another scale than the teacher's)}",
+        "{ids?, from?: [photo ids] (default: the edited ones among the photos), exposureFromCamera?: 0..1 (default 0: the share of the exposure change decided by the light the camera gathered (shutter, aperture, ISO); the rest by each photo's brightness), whiteBalance?: followCamera (default: keep the edited photo's offset from the camera's white) | copy (the same numbers)} — the photos not edited yet (the selection, else the active photo) take the settings of the most similar edited one (capture time, brightness, camera white; not crop, masks or spot removal), with exposure, white balance and Color Cast's tonal shifts fitted to each photo; one undo step. A photo matched this way teaches once it is edited by hand → {changed, from: teacher ids, matched: [{id, from, exposure, castFitted: whether Color Cast's tonal shifts were fitted to the photo (the edited photo corrected a cast; each photo keeps the same distance from what Remove Color Cast would do)}], unread: ids whose pixels could not be read (matched by metadata only), keptWhiteBalance: ids that kept their own white balance (another scale than the teacher's)}",
         has_selection,
         match_edited
     )]
