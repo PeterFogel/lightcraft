@@ -395,13 +395,16 @@ pub fn apply_with(
     }
 }
 
-/// How far from the focal plane (in the photo's 0..1 depths) the blur reaches its full size, at
-/// Transition 0 and 100: a short and a long depth of field.
-const DEPTH_SPREAD: (f32, f32) = (0.04, 0.6);
+/// How fast the blur grows with depth, at Transition 0 and 100, as a share of the way from the
+/// sharp band to the photo's farthest (or nearest) depth: at the default 50 (1) the blur grows in
+/// step with the depth (in the map's units, as a lens's circle of confusion grows with the
+/// difference of inverse distances, which the map is) and is full only at the photo's far end;
+/// lower, it is full sooner (a sharper cut); higher, it never quite is.
+const DEPTH_GROWTH: (f32, f32) = (0.15, 1.85);
 
 /// With a depth map ([`lightcraft_develop::LensBlur::depth`]): each pixel's circle of confusion
 /// (0..1) from its distance in depth from the focal plane (`focal_distance` ± `focal_range` / 2),
-/// growing over the Transition's depth spread, as a lens's does; its edges snapped to the photo's
+/// growing in step with it as a lens's does ([`DEPTH_GROWTH`]); its edges snapped to the photo's
 /// (the map is coarser than the photo). A chosen In Focus mask (e.g. the subject Find Subject
 /// selected) stays sharp whatever its depth, then the Focus and Blur brushes have the last word.
 /// `None` without a map.
@@ -415,9 +418,10 @@ fn depth_coc(img: &Rgb32f, s: &DevelopSettings, frame: &Frame, mattes: Option<&M
     let pct = |v: f64| if v.is_finite() { (v / 100.0).clamp(0.0, 1.0) as f32 } else { 0.0 };
     let (focal, half) = (pct(b.focal_distance), pct(b.focal_range) / 2.0);
     let t = pct(b.transition);
-    let spread = DEPTH_SPREAD.0 + (DEPTH_SPREAD.1 - DEPTH_SPREAD.0) * t;
+    let farthest = (focal - half).max(1.0 - focal - half).max(0.05);
+    let reach = farthest * (DEPTH_GROWTH.0 + (DEPTH_GROWTH.1 - DEPTH_GROWTH.0) * t);
     let log_l = img.map(crate::local::log_lum);
-    let mut coc = masks::depth_plane(&grid, frame, w, h, img, |d| smooth(0.0, spread, (d - focal).abs() - half));
+    let mut coc = masks::depth_plane(&grid, frame, w, h, img, |d| (((d - focal).abs() - half).max(0.0) / reach).min(1.0));
     let cell = grid.cell_px(frame, w);
     if let Some(mask) = focus_mask(s) {
         let keep = masks::evaluate_one(mask, view, w, h, img, &log_l, s.light.exposure as f32, mattes);
@@ -462,10 +466,11 @@ fn edge_detail(img: &Rgb32f, coc: &[f32], reach: f32) -> Option<Plane> {
         let weight = Plane { width: w, height: h, data: coc.iter().map(|c| f32::from(u8::from(keep(*c)))).collect() };
         let mut colour = img.map(look);
         colour.data.iter_mut().zip(&weight.data).for_each(|(c, k)| *c = c.map(|v| v * k));
-        (gaussian(&weight, reach), gaussian(&colour, reach))
+        let square = colour.map(|c| c.map(|v| v * v));
+        (gaussian(&weight, reach), gaussian(&colour, reach), gaussian(&square, reach))
     };
-    let (fw, fc) = side(&|c| c < sure_sharp);
-    let (bw, bc) = side(&|c| c > sure_blur);
+    let (fw, fc, _) = side(&|c| c < sure_sharp);
+    let (bw, bc, bsq) = side(&|c| c > sure_blur);
     let mut keep = Plane::new(w, h);
     crate::for_rows(&mut keep.data, w, |y, row| {
         for (x, k) in row.iter_mut().enumerate() {
@@ -482,8 +487,11 @@ fn edge_detail(img: &Rgb32f, coc: &[f32], reach: f32) -> Option<Plane> {
                 continue;
             }
             let a = ((0..3).map(|j| (p[j] - b[j]) * d[j]).sum::<f32>() / n2).clamp(0.0, 1.0);
-            // trusted where the two sides differ clearly and the sharp side is near
-            let trust = n2 / (n2 + EDGE_CONTRAST) * smooth(EDGE_NEAR, 0.25, nf);
+            // trusted where the two sides differ clearly, more than the background's own texture
+            // does (a strand against grass of its colour is not told from a blade of grass), and
+            // the sharp side is near
+            let b_var: f32 = (0..3).map(|j| (bsq.data[i][j] / nb - b[j] * b[j]).max(0.0)).sum();
+            let trust = n2 / (n2 + EDGE_CONTRAST) * smooth(EDGE_SEPARATE.0, EDGE_SEPARATE.1, n2 / (b_var + 1e-4)) * smooth(EDGE_NEAR, 0.25, nf);
             let v = smooth(0.35, 0.9, a) * trust;
             // only what the blur would take away
             *k = if v.is_finite() { (v - (1.0 - c)).max(0.0) / c.max(1e-3) } else { 0.0 };
@@ -503,6 +511,9 @@ const EDGE_SURE: f32 = 0.1;
 const EDGE_NEAR: f32 = 0.02;
 /// ... the squared colour difference (perceptual RGB) at which the two sides are trusted half.
 const EDGE_CONTRAST: f32 = 0.02;
+/// ... the two sides' colour difference over the background's variance below which nothing is
+/// added, and above which fully.
+const EDGE_SEPARATE: (f32, f32) = (2.0, 8.0);
 /// ... the neighbourhood share (Gaussian, 1 px) below which a pixel counts as lone, and above which
 /// as part of a strand.
 const EDGE_LONE: (f32, f32) = (0.15, 0.35);

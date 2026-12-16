@@ -384,7 +384,12 @@ pub(crate) fn depth_plane(grid: &SegGrid, frame: &Frame, w: usize, h: usize, img
                 continue;
             }
             let p = look(img.data[y * w + x]);
-            let (mut acc, mut wsum) = (0.0f32, 0.0f32);
+            let span = hi - lo;
+            // the samples around: where along the edge each one is (0 the near side, 1 the far)
+            let mut samples: Vec<(f32, [f32; 3], f32, f32)> = Vec::with_capacity(((2 * n + 1) * (2 * n + 1)) as usize);
+            // the two sides' colours (spatially weighted mean and spread), to tell whether colour
+            // can separate them here at all
+            let mut side = [[0f32; 7]; 2];
             for j in -n..=n {
                 for i in -n..=n {
                     let (dx, dy) = (i as f32 * step, j as f32 * step);
@@ -394,16 +399,43 @@ pub(crate) fn depth_plane(grid: &SegGrid, frame: &Frame, w: usize, h: usize, img
                     }
                     let at = sy as usize * w + sx as usize;
                     let c = look(img.data[at]);
-                    let dc: f32 = (0..3).map(|t| (p[t] - c[t]) * (p[t] - c[t])).sum();
-                    // a sample in the map's own soft band (half way between its sides) says little
-                    let sure = (2.0 * raw.data[at] - 1.0).abs().max(DEPTH_UNSURE);
-                    let wt = sure * sure * (-(dx * dx + dy * dy) / (2.0 * sigma * sigma) - dc / (2.0 * DEPTH_COLOUR * DEPTH_COLOUR)).exp();
-                    acc += wt * raw.data[at];
-                    wsum += wt;
+                    let u = ((raw.data[at] - lo) / span).clamp(0.0, 1.0);
+                    let ws = (-(dx * dx + dy * dy) / (2.0 * sigma * sigma)).exp();
+                    if !(0.25..=0.75).contains(&u) {
+                        let t = &mut side[usize::from(u > 0.75)];
+                        t[0] += ws;
+                        for k in 0..3 {
+                            t[1 + k] += ws * c[k];
+                            t[4 + k] += ws * c[k] * c[k];
+                        }
+                    }
+                    samples.push((ws, c, u, raw.data[at]));
                 }
             }
+            let stats = |t: &[f32; 7]| {
+                let m: [f32; 3] = std::array::from_fn(|k| t[1 + k] / t[0].max(1e-6));
+                let var: f32 = (0..3).map(|k| (t[4 + k] / t[0].max(1e-6) - m[k] * m[k]).max(0.0)).sum();
+                (m, var)
+            };
+            let ((near, _), (far, far_var)) = (stats(&side[0]), stats(&side[1]));
+            let apart: f32 = (0..3).map(|k| (near[k] - far[k]) * (near[k] - far[k])).sum();
+            // how well colour tells the sides apart: their difference against the far side's own
+            // texture (tan legs in tan grass: not at all; a horn against the sky: well)
+            let trust =
+                if side[0][0] > 1e-6 && side[1][0] > 1e-6 { smooth01(DEPTH_SEPARATE.0, DEPTH_SEPARATE.1, apart / (far_var + 1e-4)) } else { 0.0 };
+            let (mut acc, mut wsum) = (0.0f32, 0.0f32);
+            for (ws, c, u, value) in samples {
+                let dc: f32 = (0..3).map(|t| (p[t] - c[t]) * (p[t] - c[t])).sum();
+                // a sample in the map's own soft band (half way between its sides) says little
+                let sure = (2.0 * u - 1.0).abs().max(DEPTH_UNSURE);
+                let wt = sure * sure * ws * (-dc / (2.0 * DEPTH_COLOUR * DEPTH_COLOUR)).exp();
+                acc += wt * value;
+                wsum += wt;
+            }
+            let steered = if wsum > 1e-6 && acc.is_finite() { (acc / wsum).clamp(lo, hi) } else { r };
+            let v_out = r + (steered - r) * trust;
             // (marked as on an edge by its sign: smoothed below, and only there)
-            *v = -(if wsum > 1e-6 && acc.is_finite() { (acc / wsum).clamp(lo, hi) } else { r }) - 1.0;
+            *v = -v_out - 1.0;
         }
     });
     // the edge antialiased: each pixel decided alone leaves stair-steps, and lone specks of the
@@ -418,12 +450,21 @@ pub(crate) fn depth_plane(grid: &SegGrid, frame: &Frame, w: usize, h: usize, img
     out
 }
 
+/// Smoothstep of `x` from `e0` to `e1`.
+fn smooth01(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    if t.is_finite() { t * t * (3.0 - 2.0 * t) } else { 0.0 }
+}
+
 /// [`depth_plane`]: how far around a pixel it looks, in the map's cells,
 const DEPTH_REACH: usize = 2;
 /// ... how many samples it takes on each side along each axis,
 const DEPTH_SAMPLES: usize = 6;
 /// ... how far apart the map's values there must be for a pixel to be on an edge,
 const DEPTH_EDGE: f32 = 0.02;
+/// ... the separation of the two sides' colours (their difference squared over the far side's
+/// variance) below which colour is not trusted at all, and above which fully,
+const DEPTH_SEPARATE: (f32, f32) = (1.0, 6.0);
 /// ... the least weight of a sample half way across the map's soft edge,
 const DEPTH_UNSURE: f32 = 0.1;
 /// ... the spatial falloff (cells, Gaussian sigma)

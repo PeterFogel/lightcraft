@@ -81,8 +81,9 @@ fn detail(img: &Rgba8, y0: f64, y1: f64) -> f64 {
 
 #[test]
 fn lens_blur_by_depth_blurs_more_the_farther_from_the_focus() {
-    // fine stripes everywhere: only the blur tells the rows apart
-    let src = Arc::new(Rgb32f::from_fn(W, H, |x, _| if (x / 2) % 2 == 0 { [0.6; 3] } else { [0.05; 3] }));
+    // fine noise everywhere: only the blur tells the rows apart
+    let noise = |x: usize, y: usize| ((x * 7919 + y * 104_729) ^ (x * y * 31)).wrapping_mul(2_654_435_761) >> 13 & 1 == 0;
+    let src = Arc::new(Rgb32f::from_fn(W, H, |x, y| if noise(x, y) { [0.6; 3] } else { [0.05; 3] }));
     let info = SourceInfo::default();
     let req = RenderRequest::fit(W, H);
     let blurred = |depth: SegMask, focal: f64, transition: f64| {
@@ -100,10 +101,11 @@ fn lens_blur_by_depth_blurs_more_the_farther_from_the_focus() {
     assert!(detail(&near, 0.6, 0.95) > 2.0 * detail(&near, 0.05, 0.4), "near focus: {} vs {}", detail(&near, 0.6, 0.95), detail(&near, 0.05, 0.4));
     let far = blurred(far_on_top(), 100.0, 0.0);
     assert!(detail(&far, 0.05, 0.4) > 2.0 * detail(&far, 0.6, 0.95), "far focus");
-    // depth growing smoothly up the photo, focused at the bottom: sharper the nearer
+    // depth growing smoothly up the photo, focused at the bottom: at the default Transition the
+    // blur grows all the way up, as a lens's does, not full half way
     const SIDE: usize = 32;
     let ramp: Vec<f32> = (0..SIDE * SIDE).map(|i| 1.0 - (i / SIDE) as f32 / (SIDE - 1) as f32).collect();
-    let soft = blurred(SegMask::from_depth(SIDE, &ramp), 0.0, 100.0);
+    let soft = blurred(SegMask::from_depth(SIDE, &ramp), 0.0, lightcraft_develop::LensBlur::default().transition);
     let (top, mid, bottom) = (detail(&soft, 0.05, 0.25), detail(&soft, 0.4, 0.6), detail(&soft, 0.8, 0.95));
     assert!(bottom > mid && mid > top, "the blur grows with depth: {bottom} > {mid} > {top}");
 }
