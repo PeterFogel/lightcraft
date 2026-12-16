@@ -19,6 +19,9 @@ fn active(s: &Session, c: &str) -> Result<PhotoId> {
 /// How deep a band stays sharp when Lens Blur first uses a depth map (Focal Range): the depth of the
 /// photo's near part, within these.
 const DEPTH_FOCAL_RANGE: (f64, f64) = (5.0, 40.0);
+/// ... and when the focus is at a point (clicked, or where the camera focused): a thin band, as a
+/// lens's depth of field is, so the blur starts right in front of and behind what is in focus.
+const DEPTH_FOCAL_POINT_RANGE: f64 = 10.0;
 
 fn edit(s: &mut Session, c: &str, label: &str, f: impl FnOnce(&mut DevelopSettings) -> Result<()>) -> Result<Value> {
     let id = active(s, c)?;
@@ -616,7 +619,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Blur by Depth",
             [],
             None,
-            "{point?: [x,y], range?: 0..100} — Lens Blur from the photo's depth map (the depth model computes it once, or a Depth Range mask's map is reused): the blur grows with the distance in depth from the focal plane. The focus goes to `point` (normalized, on the upright uncropped photo), else where the camera focused when the file records it, else the photo's near part; `range` is how deep a band stays sharp (Focal Range; at first as deep as the photo's near part) → {focalDistance, focalRange, from: \"point\"|\"camera\"|\"photo\"}",
+            "{point?: [x,y], range?: 0..100} — Lens Blur from the photo's depth map (the depth model computes it once, or a Depth Range mask's map is reused): the blur grows with the distance in depth from the focal plane. The focus goes to `point` (normalized, on the upright uncropped photo), else where the camera focused when the file records it, else the photo's near part; `range` is how deep a band stays sharp (Focal Range; at first a thin band at a point, or as deep as the photo's near part) → {focalDistance, focalRange, from: \"point\"|\"camera\"|\"photo\"}",
             has_active,
             |s, p| {
                 const C: &str = "lensBlur.useDepth";
@@ -659,7 +662,8 @@ pub fn specs() -> Vec<CommandSpec> {
                     if let Some(r) = range {
                         b.focal_range = r;
                     } else if first {
-                        b.focal_range = (deep * 100.0).clamp(DEPTH_FOCAL_RANGE.0, DEPTH_FOCAL_RANGE.1);
+                        b.focal_range =
+                            if from == "photo" { (deep * 100.0).clamp(DEPTH_FOCAL_RANGE.0, DEPTH_FOCAL_RANGE.1) } else { DEPTH_FOCAL_POINT_RANGE };
                     }
                     d.set_section_enabled("lensBlur", true);
                     Ok(())

@@ -132,6 +132,35 @@ fn lens_blur_by_depth_softens_a_little_just_past_the_focus() {
     assert!(slight < 0.2 * sharp, "a few pixels' blur smooths pixel noise: {slight} vs {sharp}");
 }
 
+#[test]
+fn lens_blur_by_depth_spreads_what_is_nearer_over_what_is_behind() {
+    // a white left half against a dark, sharp right half in focus: blurred in front of the focus,
+    // the white spreads its soft edge over the dark half (as a lens shows an out-of-focus
+    // foreground); blurred behind it, the dark half stays clean (a background never bleeds over
+    // what is in front of it)
+    const W: usize = 400;
+    const H: usize = 100;
+    const SIDE: usize = 32;
+    let src = Arc::new(Rgb32f::from_fn(W, H, |x, _| if x < W / 2 { [0.8; 3] } else { [0.02; 3] }));
+    let req = RenderRequest::fit(W, H);
+    let with_left_at = |depth: f32| {
+        let d: Vec<f32> = (0..SIDE * SIDE).map(|i| if i % SIDE < SIDE / 2 { depth } else { 0.5 }).collect();
+        let mut s = DevelopSettings::default();
+        s.lens_blur.enabled = true;
+        s.lens_blur.amount = 100.0;
+        s.lens_blur.focal_distance = 50.0;
+        s.lens_blur.focal_range = 0.0;
+        s.lens_blur.depth = Some(SegMask::from_depth(SIDE, &d));
+        render(&src, &SourceInfo::default(), &s, &req).image
+    };
+    // a few pixels into the dark half
+    let past_edge = |img: &Rgba8| (H / 4..3 * H / 4).map(|y| f64::from(img.data[y * W + W / 2 + 4][1])).sum::<f64>() / (H / 2) as f64;
+    let (near, far) = (past_edge(&with_left_at(0.0)), past_edge(&with_left_at(1.0)));
+    let dark = past_edge(&render(&src, &SourceInfo::default(), &DevelopSettings::default(), &req).image);
+    assert!(near > dark + 30.0, "a blurred foreground spreads over the focus: {near} vs {dark}");
+    assert!(far < dark + 10.0, "a blurred background stays behind it: {far} vs {dark}");
+}
+
 /// A pale sky and, in the middle, a near subject patterned with dark spots and pale patches as light
 /// as the sky (only their colour tells them from it), with a depth map that says so.
 fn spotted_subject() -> (Rgb32f, SegMask) {
