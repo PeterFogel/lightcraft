@@ -225,6 +225,10 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         }
         let count = d.masks.len();
         for (index, m) in d.masks.iter().enumerate() {
+            // (Relight's ambient is Dim the Rest of the lights, set from a light's controls)
+            if m.name == RELIGHT_AMBIENT {
+                continue;
+            }
             let sel = app.session.active_mask == Some(m.id);
             if let Some((rid, name)) = app.ui.renaming_mask.as_mut().filter(|(rid, _)| *rid == m.id) {
                 // inline rename: Enter (or leaving the field) commits, Escape cancels
@@ -295,7 +299,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                 app.ui.renaming_mask = Some((m.id, m.name.clone()));
             }
             crate::widgets::context_menu(&resp, |ui| mask_menu(app, ui, m.id, &m.name, m.visible, index, count));
-            if sel {
+            if sel && !is_light(m) {
                 // right under the selected mask: ＋ adds to it, − takes away from it (any mask
                 // type; Describe… opens its field here)
                 ui.horizontal(|ui| {
@@ -308,7 +312,9 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                 describe_field(app, ui, false);
             }
         }
-        if !d.masks.is_empty() {
+        // (a light is judged by its effect: no overlay options while one is selected)
+        let light_selected = d.masks.iter().any(|m| Some(m.id) == app.session.active_mask && is_light(m));
+        if !d.masks.is_empty() && !light_selected {
             ui.add_space(6.0);
             overlay_options(app, ui);
         }
@@ -316,6 +322,10 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     let Some(mid) = app.session.active_mask else { return };
     let Some(m) = d.masks.iter().find(|m| m.id == mid).cloned() else { return };
     divider(ui);
+    if is_light(&m) {
+        light_panel(app, ui, &d, &m);
+        return;
+    }
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 8, bottom: 8 }).show(ui, |ui| {
         for (i, c) in m.components.iter().enumerate() {
             let (kind, icon) = kind_label(&c.shape);
@@ -688,7 +698,6 @@ fn range_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, comp: usize, shape
         MaskShape::DepthRange { lo, hi, feather, depth } => {
             depth_controls(app, ui, comp, (*lo, *hi, *feather), depth.as_ref());
         }
-        MaskShape::Light { .. } => light_controls(app, ui, comp, shape),
         MaskShape::Object { edge, .. } | MaskShape::Prompt { edge, .. } => {
             // Edge: how crisp the selection's border is (−100 hard … 0 as computed … 100 soft)
             let spec = ControlSpec {
@@ -1065,48 +1074,60 @@ fn start_light(app: &mut LightcraftApp, ctx: &egui::Context) {
     app.toast(ctx, crate::i18n::tr("Click the photo where the light should be · drag its pin to move it"));
 }
 
-/// A Light's controls: how far it reaches, how high above the surface it is (low rakes across the
-/// forms, high lights them from the front), and how much the rest of the photo is dimmed. Its
-/// brightness and colour are the mask's Exposure and Temperature.
-fn light_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, comp: usize, shape: &MaskShape) {
-    let MaskShape::Light { at, height, size, depth } = shape else { return };
-    let t = Tokens::get(ui.ctx());
-    ui.label(egui::RichText::new(crate::i18n::tr("Brightness and colour: Exposure and Temp below")).color(t.text_dim).size(11.5));
-    let spec = |id: &'static str, label: &'static str, default: f64| ControlSpec {
+/// The mask Relight dims what its lights leave out with (Dim the Rest).
+const RELIGHT_AMBIENT: &str = "Relight Ambient";
+
+/// A Relight light: a mask whose shape is a Light.
+fn is_light(m: &lightcraft_develop::Mask) -> bool {
+    m.name != RELIGHT_AMBIENT && matches!(m.components.first().map(|c| &c.shape), Some(MaskShape::Light { .. }))
+}
+
+/// A light's own panel, all its controls together: Brightness and Warmth (the mask's Exposure and
+/// Temperature), Size (how far it reaches), Angle (0 low, across the forms from the side … 100
+/// high, from the front) and Dim the Rest (shared by the photo's lights).
+fn light_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop::DevelopSettings, m: &lightcraft_develop::Mask) {
+    let Some(MaskShape::Light { at, height, size, depth }) = m.components.first().map(|c| c.shape.clone()) else { return };
+    let spec = |id: &'static str, label: &'static str, min: f64, max: f64, default: f64, decimals: u8, track: Track| ControlSpec {
         id,
         label,
         section: Section::Light,
-        min: 0.0,
-        max: 100.0,
+        min,
+        max,
         default,
-        step: 1.0,
-        decimals: 0,
-        track: Track::Plain,
+        step: if decimals > 0 { 0.05 } else { 1.0 },
+        decimals,
+        track,
     };
-    // Reach: 0.05 … 1 long edge; Height: 0 raking (0.02) … 100 frontal (1 long edge)
-    let reach = spec("lightReach", "Reach", 32.0);
-    let out = slider(ui, &reach, ((size - 0.05) / 0.95 * 100.0).clamp(0.0, 100.0), true, None);
-    let (at, height, size, depth) = (*at, *height, *size, depth.clone());
-    apply_slider_out(app, &reach, out, |app, v| {
-        let shape = MaskShape::Light { at, height, size: 0.05 + v / 100.0 * 0.95, depth: depth.clone() };
-        app.run("mask.update", json!({"component": comp, "shape": shape}))
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 0, right: 0, top: 6, bottom: 8 }).show(ui, |ui| {
+        let bright = spec("exposure", "Brightness", -2.0, 2.0, 0.6, 2, Track::Centered);
+        let out = slider(ui, &bright, m.adjust.exposure, true, None);
+        apply_slider_out(app, &bright, out, |app, v| app.run("mask.adjust", json!({"values": {"exposure": v}})));
+        let warm = spec("temp", "Warmth", -100.0, 100.0, 12.0, 0, Track::Gradient { from: "#4a7bd0", to: "#e0b040" });
+        let out = slider(ui, &warm, m.adjust.temp, true, None);
+        apply_slider_out(app, &warm, out, |app, v| app.run("mask.adjust", json!({"values": {"temp": v}})));
+        // Size: 0.05 … 1 long edge; Angle: 0 low (0.02 above the surface) … 100 high (1 long edge)
+        let reach = spec("lightSize", "Size", 0.0, 100.0, 32.0, 0, Track::Plain);
+        let out = slider(ui, &reach, ((size - 0.05) / 0.95 * 100.0).clamp(0.0, 100.0), true, None);
+        apply_slider_out(app, &reach, out, |app, v| {
+            let shape = MaskShape::Light { at, height, size: 0.05 + v / 100.0 * 0.95, depth: depth.clone() };
+            app.run("mask.update", json!({"component": 0, "shape": shape}))
+        });
+        let angle = spec("lightAngle", "Angle", 0.0, 100.0, 23.0, 0, Track::Plain);
+        let out = slider(ui, &angle, ((height - 0.02) / 0.98 * 100.0).clamp(0.0, 100.0), true, None);
+        apply_slider_out(app, &angle, out, |app, v| {
+            let shape = MaskShape::Light { at, height: 0.02 + v / 100.0 * 0.98, size, depth: depth.clone() };
+            app.run("mask.update", json!({"component": 0, "shape": shape}))
+        });
+        let dim_now = d.masks.iter().find(|m| m.name == RELIGHT_AMBIENT).map_or(0.0, |m| m.adjust.exposure);
+        let dim = spec("lightDim", "Dim the Rest", 0.0, 100.0, 15.0, 0, Track::Plain);
+        let out = slider(ui, &dim, (-dim_now / 2.0 * 100.0).clamp(0.0, 100.0), true, None);
+        apply_slider_out(app, &dim, out, |app, v| app.run("develop.relight", json!({"dim": -v / 100.0 * 2.0})));
     });
-    let high = spec("lightHeight", "Height", 23.0);
-    let out = slider(ui, &high, ((height - 0.02) / 0.98 * 100.0).clamp(0.0, 100.0), true, None);
-    apply_slider_out(app, &high, out, |app, v| {
-        let shape = MaskShape::Light { at, height: 0.02 + v / 100.0 * 0.98, size, depth: depth.clone() };
-        app.run("mask.update", json!({"component": comp, "shape": shape}))
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 0, bottom: 8 }).show(ui, |ui| {
+        if icon_button(ui, "maskDelete", Icon::Trash, vec2(26.0, 24.0), false, true, "Delete light").clicked() {
+            delete_mask(app, None);
+        }
     });
-    ui.label(egui::RichText::new(crate::i18n::tr("Low: from the side · high: from the front")).color(t.text_dim).size(11.0));
-    let dim_now = app
-        .session
-        .active()
-        .and_then(|id| app.session.develop_of(id))
-        .and_then(|d| d.masks.iter().find(|m| m.name == "Relight Ambient").map(|m| m.adjust.exposure))
-        .unwrap_or(0.0);
-    let dim = spec("lightDim", "Dim the Rest", 15.0);
-    let out = slider(ui, &dim, (-dim_now / 2.0 * 100.0).clamp(0.0, 100.0), true, None);
-    apply_slider_out(app, &dim, out, |app, v| app.run("develop.relight", json!({"dim": -v / 100.0 * 2.0})));
 }
 
 /// A Depth Range's controls: the near → far bar with the selected span (drag its ends), Smoothness

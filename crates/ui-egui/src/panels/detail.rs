@@ -1286,6 +1286,8 @@ pub(crate) fn view_overlay(app: &LightcraftApp, d: &DevelopSettings) -> lightcra
         && let Some(m) = overlay_mask(app, d)
         && !m.components.is_empty()
         && !ai_computing(app, m)
+        // (a Relight light is judged by its effect: its region only when the overlay is asked for)
+        && (app.ui.mask_overlay || !matches!(m.components[0].shape, lightcraft_develop::MaskShape::Light { .. }))
     {
         return Overlay::Mask {
             id: m.id.min(u16::MAX as u32) as u16,
