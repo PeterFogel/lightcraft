@@ -17,7 +17,7 @@ use crate::{EngineError, Session};
 /// The model's folder name.
 pub const MODEL_ID: &str = "depth-anything-v2-small";
 /// Side of a stored depth grid (over the whole photo stretched to a square).
-pub const SIDE: usize = 192;
+pub const SIDE: usize = 384;
 /// Long edge of the render the model looks at (it uses about 518 px of short side).
 const LOOK_EDGE: usize = 1036;
 
@@ -182,4 +182,34 @@ pub fn to_grid(values: &[f32], w: usize, h: usize, side: usize) -> Vec<f32> {
         }
     }
     out
+}
+
+/// Where a depth map divides into near and far (Otsu's threshold of its depths, a little past it so
+/// the near side's edge stays out): the default start of a Depth Range of the background.
+pub fn split(map: &SegMask) -> f64 {
+    const BINS: usize = 64;
+    let Some(logits) = map.logits() else {
+        return 0.5;
+    };
+    let mut hist = [0f64; BINS];
+    for l in &logits {
+        let d = SegMask::depth_of(*l);
+        hist[((d * BINS as f32) as usize).min(BINS - 1)] += 1.0;
+    }
+    let total: f64 = hist.iter().sum();
+    let sum: f64 = hist.iter().enumerate().map(|(i, n)| i as f64 * n).sum();
+    let (mut w0, mut s0, mut best, mut at) = (0.0, 0.0, -1.0, BINS / 2);
+    for (i, n) in hist.iter().enumerate() {
+        w0 += n;
+        s0 += i as f64 * n;
+        let w1 = total - w0;
+        if w0 == 0.0 || w1 == 0.0 {
+            continue;
+        }
+        let between = w0 * w1 * (s0 / w0 - (sum - s0) / w1).powi(2);
+        if between > best {
+            (best, at) = (between, i);
+        }
+    }
+    ((at + 1) as f64 / BINS as f64 + 0.03).clamp(0.05, 0.95)
 }

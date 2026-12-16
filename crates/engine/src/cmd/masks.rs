@@ -41,9 +41,10 @@ fn shape_from(kind: &str, p: &Value, c: &str) -> Result<MaskShape> {
             hi_feather: f64_or(p, "hiFeather", 0.1),
         },
         "depthRange" => MaskShape::DepthRange {
-            lo: f64_or(p, "lo", 0.5).clamp(0.0, 1.0),
+            // (without `lo`, the photo's own split between near and far: [`crate::depth::split`])
+            lo: p.get("lo").and_then(Value::as_f64).map_or(f64::NAN, |v| v.clamp(0.0, 1.0)),
             hi: f64_or(p, "hi", 1.0).clamp(0.0, 1.0),
-            feather: f64_or(p, "feather", 0.15).clamp(0.0, 1.0),
+            feather: f64_or(p, "feather", 0.05).clamp(0.0, 1.0),
             depth: p.get("depth").and_then(|v| serde_json::from_value(v.clone()).ok()),
         },
         "colorRange" => {
@@ -131,8 +132,15 @@ fn resolve_ai(s: &mut Session, shape: &mut MaskShape, c: &str) -> Result<Later> 
             }
             return Ok(Later::Text(text.clone()));
         }
-        MaskShape::DepthRange { depth: depth @ None, .. } => {
-            *depth = Some(crate::depth::depth_map(s, id)?);
+        MaskShape::DepthRange { lo, depth, .. } => {
+            let map = match depth.take() {
+                Some(m) => m,
+                None => crate::depth::depth_map(s, id)?,
+            };
+            if !lo.is_finite() {
+                *lo = crate::depth::split(&map);
+            }
+            *depth = Some(map);
         }
         MaskShape::Prompt { text, seg, .. } => {
             let found = segment(s, |s| s.segment_text(id, text))?;
@@ -267,7 +275,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Create New Mask",
             [],
             None,
-            "{kind: brush|linear|radial|sky|subject|background|luminanceRange|depthRange|colorRange|object|prompt, ...shape params (start/end, center/rx/ry/angle/feather, lo/hi…; depthRange: lo/hi 0 nearest … 1 farthest (0.5–1), feather (0.15), depth? a stored depth map, else the depth model computes it; object: points/exclude [[x,y],…]; prompt: text; object/prompt: seg? a stored segmentation, no model needed), name?} — AI kinds need the SAM 3 model; in the app a prompt returns {pending} and the mask appears when found",
+            "{kind: brush|linear|radial|sky|subject|background|luminanceRange|depthRange|colorRange|object|prompt, ...shape params (start/end, center/rx/ry/angle/feather, lo/hi…; depthRange: lo/hi 0 nearest … 1 farthest (lo: where the photo divides into near and far, hi 1), feather (0.05), depth? a stored depth map, else the depth model computes it; object: points/exclude [[x,y],…]; prompt: text; object/prompt: seg? a stored segmentation, no model needed), name?} — AI kinds need the SAM 3 model; in the app a prompt returns {pending} and the mask appears when found",
             has_active,
             |s, p| {
                 let kind = str_param(p, "kind").unwrap_or("radial").to_string();

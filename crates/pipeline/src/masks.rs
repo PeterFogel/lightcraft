@@ -318,20 +318,25 @@ pub fn shape_alpha(shape: &MaskShape, frame: &Frame, w: usize, h: usize, img: &R
             out = s;
         }
         MaskShape::DepthRange { lo, hi, feather, depth: Some(depth) } => {
-            // the stored depth map at each pixel, its edges snapped to the photo's, then the range
+            // the stored depth map at each pixel and the range it selects; then the selection's
+            // edges snapped to the photo's (the map is coarser than the photo, and a model's depth
+            // edges are soft where the photo's are sharp)
             if let Some(grid) = SegGrid::new(depth) {
                 let m = frame.out_to_mask(w, h);
+                let (lo, hi, f) = (*lo as f32, *hi as f32, *feather as f32);
                 for_rows(&mut out.data, w, |y, row| {
                     for (x, v) in row.iter_mut().enumerate() {
-                        *v = SegMask::depth_of(grid.logit(m.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5))));
+                        let d = SegMask::depth_of(grid.logit(m.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5))));
+                        *v = lightcraft_develop::depth_alpha(d, lo, hi, f);
                     }
                 });
                 let cell = grid.cell_px(frame, w);
-                if cell >= 1.0 {
-                    guided_cross_fast(log_l, &mut out, (SEG_WINDOW * cell) as f32, SEG_EPS, |_| 1.0);
+                if cell >= 0.5 {
+                    let refined = guided_cross(log_l, &out, (DEPTH_WINDOW * cell).max(1.0) as f32, DEPTH_EPS);
+                    for (a, r) in out.data.iter_mut().zip(&refined.data) {
+                        *a = r.clamp(0.0, 1.0);
+                    }
                 }
-                let (lo, hi, f) = (*lo as f32, *hi as f32, *feather as f32);
-                out.map_in_place(|d| lightcraft_develop::depth_alpha(d, lo, hi, f));
             }
         }
         // (a Depth Range without a depth map selects nothing)
@@ -383,6 +388,11 @@ impl SegGrid {
 /// [`sample_seg`]'s window, in grid cells (Gaussian sigma): the width of the band bilinear
 /// enlargement leaves uncertain, about a cell on either side of the contour.
 const SEG_WINDOW: f64 = 1.5;
+/// A Depth Range's edge refinement window, in cells of its depth map: wide enough to reach from
+/// the map's soft edge to the photo's.
+const DEPTH_WINDOW: f64 = 2.5;
+/// A Depth Range's guided-filter regularization (EV² of log luminance).
+const DEPTH_EPS: f32 = 0.004;
 /// [`sample_seg`]'s guided-filter regularization (EV² of log luminance): an edge of ~0.1 EV
 /// contrast counts half.
 const SEG_EPS: f32 = 0.01;
