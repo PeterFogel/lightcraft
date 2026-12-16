@@ -334,9 +334,26 @@ pub fn apply_with(
     let origin = frame.view.map_or((0, 0), |v| (at(v.x), at(v.y)));
     let r = radius_px(s, px_per_long);
     if r >= 0.5
-        && let Some(coc) = crate::timed("lens blur depth", || depth_coc(img, s, frame, mattes))
+        && let Some((coc, cell)) = crate::timed("lens blur depth", || depth_coc(img, s, frame, mattes))
     {
+        // fine detail past the depth map's edge (stray hairs) goes back over the blur
+        let reach = (EDGE_REACH * cell).max(MIN_EDGE_REACH);
+        let detail = crate::timed("lens blur edge detail", || edge_detail(img, &coc, reach));
+        let sharp = detail.as_ref().map(|_| img.clone());
         blur(img, &coc, r, boost_of(s.lens_blur.boost), origin);
+        if let (Some(keep), Some(sharp)) = (detail, sharp) {
+            crate::for_rows(&mut img.data, w, |y, row| {
+                for (x, px) in row.iter_mut().enumerate() {
+                    let i = y * w + x;
+                    let k = keep.data.get(i).copied().unwrap_or(0.0);
+                    if k > 0.0
+                        && let Some(o) = sharp.data.get(i)
+                    {
+                        *px = std::array::from_fn(|c| px[c] + (o[c] - px[c]) * k);
+                    }
+                }
+            });
+        }
     } else if r >= 0.5 {
         let focus = crate::timed("lens blur focus", || focus_with(img, s, frame, mattes, subject));
         if focus.data.len() == img.data.len() {
@@ -388,30 +405,20 @@ const DEPTH_SPREAD: (f32, f32) = (0.04, 0.6);
 /// (the map is coarser than the photo). A chosen In Focus mask (e.g. the subject Find Subject
 /// selected) stays sharp whatever its depth, then the Focus and Blur brushes have the last word.
 /// `None` without a map.
-fn depth_coc(img: &Rgb32f, s: &DevelopSettings, frame: &Frame, mattes: Option<&Mattes>) -> Option<Vec<f32>> {
+fn depth_coc(img: &Rgb32f, s: &DevelopSettings, frame: &Frame, mattes: Option<&Mattes>) -> Option<(Vec<f32>, f32)> {
     let b = &s.lens_blur;
     let grid = masks::SegGrid::new(b.depth.as_ref()?)?;
     let (w, h) = (img.width, img.height);
     let view = frame;
     // (the map lives on the photo as shot, as a mask's coordinates do)
     let frame = &*frame.for_mask(true);
-    let m = frame.out_to_mask(w, h);
     let pct = |v: f64| if v.is_finite() { (v / 100.0).clamp(0.0, 1.0) as f32 } else { 0.0 };
     let (focal, half) = (pct(b.focal_distance), pct(b.focal_range) / 2.0);
     let t = pct(b.transition);
     let spread = DEPTH_SPREAD.0 + (DEPTH_SPREAD.1 - DEPTH_SPREAD.0) * t;
-    let mut coc = Plane::new(w, h);
-    crate::for_rows(&mut coc.data, w, |y, row| {
-        for (x, v) in row.iter_mut().enumerate() {
-            let d = lightcraft_develop::SegMask::depth_of(grid.logit(m.apply(lightcraft_geom::Point::new(x as f64 + 0.5, y as f64 + 0.5))));
-            *v = smooth(0.0, spread, (d - focal).abs() - half);
-        }
-    });
     let log_l = img.map(crate::local::log_lum);
+    let mut coc = masks::depth_plane(&grid, frame, w, h, img, |d| smooth(0.0, spread, (d - focal).abs() - half));
     let cell = grid.cell_px(frame, w);
-    if cell >= 0.5 {
-        coc = masks::guided_cross(&log_l, &coc, (masks::DEPTH_WINDOW * cell).max(1.0) as f32, masks::DEPTH_EPS);
-    }
     if let Some(mask) = focus_mask(s) {
         let keep = masks::evaluate_one(mask, view, w, h, img, &log_l, s.light.exposure as f32, mattes);
         coc.data.iter_mut().zip(&keep.data).for_each(|(c, k)| *c *= 1.0 - k.clamp(0.0, 1.0));
@@ -425,8 +432,80 @@ fn depth_coc(img: &Rgb32f, s: &DevelopSettings, frame: &Frame, mattes: Option<&M
     if let Some(bl) = brush(&b.blur_strokes) {
         coc.data.iter_mut().zip(&bl.data).for_each(|(c, b)| *c = c.max(b.clamp(0.0, 1.0)));
     }
-    Some(coc.data.into_iter().map(|c| if c.is_finite() { c.clamp(0.0, 1.0) } else { 0.0 }).collect())
+    Some((coc.data.into_iter().map(|c| if c.is_finite() { c.clamp(0.0, 1.0) } else { 0.0 }).collect(), cell as f32))
 }
+
+/// How far past the depth map's edge [`edge_detail`] looks, in the map's cells (its coarseness).
+const EDGE_REACH: f32 = 2.0;
+/// ... and at least this many output pixels.
+const MIN_EDGE_REACH: f32 = 3.0;
+
+/// Fine detail on the sharp side of a depth edge that the depth map is too coarse to see (stray
+/// hairs, a mane, twigs): how much of each pixel near the edge (within `reach` px) is the colour
+/// of what is in focus there rather than the background's, each pixel taken as a mix of the two
+/// local colours (their means on either side of the edge, `reach` wide). 0 where nothing is
+/// added: the in-focus side, the far background, and where both sides look alike. `None` when the
+/// photo has no such edge.
+fn edge_detail(img: &Rgb32f, coc: &[f32], reach: f32) -> Option<Plane> {
+    use lightcraft_raster::blur::gaussian;
+    let (w, h) = (img.width, img.height);
+    if coc.len() != w * h || !reach.is_finite() {
+        return None;
+    }
+    let (sure_sharp, sure_blur) = (EDGE_SURE, 1.0 - EDGE_SURE);
+    if !coc.iter().any(|c| *c < sure_sharp) || !coc.iter().any(|c| *c > sure_blur) {
+        return None;
+    }
+    // compared on a perceptual scale, so dark hair over a dark background still differs
+    let look = |c: [f32; 3]| c.map(|v| if v.is_finite() { v.max(0.0).sqrt() } else { 0.0 });
+    let side = |keep: &dyn Fn(f32) -> bool| {
+        let weight = Plane { width: w, height: h, data: coc.iter().map(|c| f32::from(u8::from(keep(*c)))).collect() };
+        let mut colour = img.map(look);
+        colour.data.iter_mut().zip(&weight.data).for_each(|(c, k)| *c = c.map(|v| v * k));
+        (gaussian(&weight, reach), gaussian(&colour, reach))
+    };
+    let (fw, fc) = side(&|c| c < sure_sharp);
+    let (bw, bc) = side(&|c| c > sure_blur);
+    let mut keep = Plane::new(w, h);
+    crate::for_rows(&mut keep.data, w, |y, row| {
+        for (x, k) in row.iter_mut().enumerate() {
+            let i = y * w + x;
+            let (c, nf, nb) = (coc[i], fw.data[i], bw.data[i]);
+            if c < sure_sharp || nf < EDGE_NEAR || nb < EDGE_NEAR {
+                continue;
+            }
+            let (f, b) = (fc.data[i].map(|v| v / nf), bc.data[i].map(|v| v / nb));
+            let p = look(img.data[i]);
+            let d: [f32; 3] = std::array::from_fn(|j| f[j] - b[j]);
+            let n2: f32 = d.iter().map(|v| v * v).sum();
+            if n2 <= f32::EPSILON {
+                continue;
+            }
+            let a = ((0..3).map(|j| (p[j] - b[j]) * d[j]).sum::<f32>() / n2).clamp(0.0, 1.0);
+            // trusted where the two sides differ clearly and the sharp side is near
+            let trust = n2 / (n2 + EDGE_CONTRAST) * smooth(EDGE_NEAR, 0.25, nf);
+            let v = smooth(0.35, 0.9, a) * trust;
+            // only what the blur would take away
+            *k = if v.is_finite() { (v - (1.0 - c)).max(0.0) / c.max(1e-3) } else { 0.0 };
+            *k = k.clamp(0.0, 1.0);
+        }
+    });
+    // a strand is a line: a lone pixel that looks like the subject (a dark blade of grass by a
+    // dark leg) stays blurred
+    let around = gaussian(&keep, 1.0);
+    keep.data.iter_mut().zip(&around.data).for_each(|(k, a)| *k *= smooth(EDGE_LONE.0, EDGE_LONE.1, *a));
+    Some(keep)
+}
+
+/// [`edge_detail`]: a pixel this far from 0 (1) counts as surely sharp (blurred).
+const EDGE_SURE: f32 = 0.1;
+/// ... the least share of either side within reach for a pixel to be on an edge.
+const EDGE_NEAR: f32 = 0.02;
+/// ... the squared colour difference (perceptual RGB) at which the two sides are trusted half.
+const EDGE_CONTRAST: f32 = 0.02;
+/// ... the neighbourhood share (Gaussian, 1 px) below which a pixel counts as lone, and above which
+/// as part of a strand.
+const EDGE_LONE: (f32, f32) = (0.15, 0.35);
 
 /// How much of the full blur each pixel gets for its distance from the focus: [`EDGE_BLUR`] at
 /// the focus's edge, growing smoothly to all of it `d` pixels away.

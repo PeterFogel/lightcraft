@@ -107,3 +107,79 @@ fn lens_blur_by_depth_blurs_more_the_farther_from_the_focus() {
     let (top, mid, bottom) = (detail(&soft, 0.05, 0.25), detail(&soft, 0.4, 0.6), detail(&soft, 0.8, 0.95));
     assert!(bottom > mid && mid > top, "the blur grows with depth: {bottom} > {mid} > {top}");
 }
+
+/// A pale sky and, in the middle, a near subject patterned with dark spots and pale patches as light
+/// as the sky (only their colour tells them from it), with a depth map that says so.
+fn spotted_subject() -> (Rgb32f, SegMask) {
+    const SIDE: usize = 32;
+    let inside = |u: f64, v: f64| (0.25..0.75).contains(&u) && (0.25..0.75).contains(&v);
+    let d: Vec<f32> =
+        (0..SIDE * SIDE).map(|i| if inside((i % SIDE) as f64 / SIDE as f64, (i / SIDE) as f64 / SIDE as f64) { 0.0 } else { 1.0 }).collect();
+    let img = Rgb32f::from_fn(W, H, |x, y| {
+        if !inside((x as f64 + 0.5) / W as f64, (y as f64 + 0.5) / H as f64) {
+            [0.42, 0.5, 0.52]
+        } else if (x / 4 + y / 4) % 2 == 0 {
+            [0.08, 0.05, 0.03]
+        } else {
+            [0.55, 0.45, 0.3]
+        }
+    });
+    (img, SegMask::from_depth(SIDE, &d))
+}
+
+#[test]
+fn a_depth_range_keeps_to_the_map_inside_a_textured_subject() {
+    let (img, depth) = spotted_subject();
+    let log_l = img.map(crate::local::log_lum);
+    let frame = crate::geometry::Frame::new(W, H, &DevelopSettings::default(), false);
+    let near = MaskShape::DepthRange { lo: 0.0, hi: 0.4, feather: 0.05, depth: Some(depth) };
+    let a = crate::masks::shape_alpha(&near, &frame, W, H, &img, &log_l, 0.0, None);
+    // the whole subject, its pale patches as much as its dark spots, a few pixels in from its edge
+    let (x0, x1, y0, y1) = (W / 4 + 3, 3 * W / 4 - 3, H / 4 + 3, 3 * H / 4 - 3);
+    let least = (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))).map(|(x, y)| a.data[y * W + x]).fold(1.0f32, f32::min);
+    assert!(least > 0.9, "the subject is selected throughout: {least}");
+    // and nothing of the sky a few pixels out
+    let most = (0..H)
+        .flat_map(|y| (0..W).map(move |x| (x, y)))
+        .filter(|(x, y)| *x + 4 < W / 4 || *y + 4 < H / 4)
+        .map(|(x, y)| a.data[y * W + x])
+        .fold(0.0f32, f32::max);
+    assert!(most < 0.1, "the sky is left out: {most}");
+}
+
+#[test]
+fn lens_blur_by_depth_keeps_strands_past_the_maps_edge() {
+    // a pale near block (its top edge on a boundary of the map's cells) with strands of it reaching
+    // up into a dark far background, past what the depth map sees: thinner than a pixel, so they
+    // are a mix of the block's colour and the background's
+    const SIDE: usize = 32;
+    let edge = 10 * H / SIDE;
+    let d: Vec<f32> = (0..SIDE * SIDE).map(|i| if (i / SIDE) * H >= edge * SIDE { 0.0 } else { 1.0 }).collect();
+    let strand = |x: usize, y: usize| x.is_multiple_of(6) && y + 6 >= edge && y < edge;
+    let src = Arc::new(Rgb32f::from_fn(W, H, |x, y| {
+        if y >= edge {
+            [0.6; 3]
+        } else if strand(x, y) {
+            [0.45; 3]
+        } else {
+            [0.03; 3]
+        }
+    }));
+    let mut s = DevelopSettings::default();
+    s.lens_blur.enabled = true;
+    s.lens_blur.amount = 80.0;
+    s.lens_blur.depth = Some(SegMask::from_depth(SIDE, &d));
+    let out = render(&src, &SourceInfo::default(), &s, &RenderRequest::fit(W, H)).image;
+    let rows = edge - 4..edge - 1;
+    let mean = |on: bool| {
+        let px: Vec<f64> = rows
+            .clone()
+            .flat_map(|y| (6..W - 6).map(move |x| (x, y)))
+            .filter(|(x, y)| strand(*x, *y) == on)
+            .map(|(x, y)| f64::from(out.data[y * W + x][1]))
+            .collect();
+        px.iter().sum::<f64>() / px.len() as f64
+    };
+    let (on, off) = (mean(true), mean(false));
+    assert!(on > off + 40.0, "the strands stay apart from the background between them: {on} vs {off}");
+}

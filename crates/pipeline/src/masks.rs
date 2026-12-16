@@ -322,21 +322,8 @@ pub fn shape_alpha(shape: &MaskShape, frame: &Frame, w: usize, h: usize, img: &R
             // edges snapped to the photo's (the map is coarser than the photo, and a model's depth
             // edges are soft where the photo's are sharp)
             if let Some(grid) = SegGrid::new(depth) {
-                let m = frame.out_to_mask(w, h);
                 let (lo, hi, f) = (*lo as f32, *hi as f32, *feather as f32);
-                for_rows(&mut out.data, w, |y, row| {
-                    for (x, v) in row.iter_mut().enumerate() {
-                        let d = SegMask::depth_of(grid.logit(m.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5))));
-                        *v = lightcraft_develop::depth_alpha(d, lo, hi, f);
-                    }
-                });
-                let cell = grid.cell_px(frame, w);
-                if cell >= 0.5 {
-                    let refined = guided_cross(log_l, &out, (DEPTH_WINDOW * cell).max(1.0) as f32, DEPTH_EPS);
-                    for (a, r) in out.data.iter_mut().zip(&refined.data) {
-                        *a = r.clamp(0.0, 1.0);
-                    }
-                }
+                out = depth_plane(&grid, frame, w, h, img, |d| lightcraft_develop::depth_alpha(d, lo, hi, f));
             }
         }
         // (a Depth Range without a depth map selects nothing)
@@ -344,6 +331,107 @@ pub fn shape_alpha(shape: &MaskShape, frame: &Frame, w: usize, h: usize, img: &R
     }
     out
 }
+
+/// A value per pixel of a `w × h` output of `frame` from a depth map's depths (`of`, e.g. how much a
+/// Depth Range selects). Away from the map's edges it is the map's, sampled; near one (where the
+/// map's cells around a pixel disagree) each pixel takes the values of the pixels around it that
+/// look like it (a joint bilateral filter of the sampled map, steered by the photo's colours): the
+/// map is coarser than the photo, and a pale horn against a pale sky still differs from it in
+/// colour where its luminance does not.
+pub(crate) fn depth_plane(grid: &SegGrid, frame: &Frame, w: usize, h: usize, img: &Rgb32f, of: impl Fn(f32) -> f32 + Sync) -> Plane {
+    let m = frame.out_to_mask(w, h);
+    let side = grid.side;
+    let mut raw = Plane::new(w, h);
+    if side == 0 || img.width != w || img.height != h {
+        return raw;
+    }
+    for_rows(&mut raw.data, w, |y, row| {
+        for (x, v) in row.iter_mut().enumerate() {
+            *v = of(SegMask::depth_of(grid.logit(m.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5)))));
+        }
+    });
+    let cell_px = grid.cell_px(frame, w) as f32;
+    if !cell_px.is_finite() || cell_px < 0.5 {
+        return raw;
+    }
+    let cells: Vec<f32> = grid.logits.iter().map(|l| of(SegMask::depth_of(*l))).collect();
+    let (gw, gh) = (grid.r[2] - grid.r[0], grid.r[3] - grid.r[1]);
+    let look = |c: [f32; 3]| c.map(|v| if v.is_finite() { v.max(0.0).sqrt() } else { 0.0 });
+    // the filter's reach and the step of its samples (a sparse grid of them: a wide reach at full
+    // resolution would otherwise cost thousands of reads a pixel)
+    let reach = (DEPTH_REACH as f32 * cell_px).max(1.0);
+    let step = (reach / DEPTH_SAMPLES as f32).max(1.0);
+    let n = (reach / step).floor() as isize;
+    let sigma = (DEPTH_SPACE * cell_px).max(0.5);
+    let mut out = Plane::new(w, h);
+    for_rows(&mut out.data, w, |y, row| {
+        for (x, v) in row.iter_mut().enumerate() {
+            let r = raw.data[y * w + x];
+            // the map's cells around the pixel: on an edge where they disagree
+            let q = m.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5));
+            let (cx, cy) = (((q.x - grid.r[0]) / gw * side as f64).floor() as isize, ((q.y - grid.r[1]) / gh * side as f64).floor() as isize);
+            let (mut lo, mut hi) = (r, r);
+            let k = DEPTH_REACH as isize;
+            for j in (cy - k).max(0)..=(cy + k).min(side as isize - 1) {
+                for i in (cx - k).max(0)..=(cx + k).min(side as isize - 1) {
+                    let c = cells[j as usize * side + i as usize];
+                    lo = lo.min(c);
+                    hi = hi.max(c);
+                }
+            }
+            if hi - lo < DEPTH_EDGE {
+                *v = r;
+                continue;
+            }
+            let p = look(img.data[y * w + x]);
+            let (mut acc, mut wsum) = (0.0f32, 0.0f32);
+            for j in -n..=n {
+                for i in -n..=n {
+                    let (dx, dy) = (i as f32 * step, j as f32 * step);
+                    let (sx, sy) = ((x as f32 + dx).round(), (y as f32 + dy).round());
+                    if sx < 0.0 || sy < 0.0 || sx as usize >= w || sy as usize >= h {
+                        continue;
+                    }
+                    let at = sy as usize * w + sx as usize;
+                    let c = look(img.data[at]);
+                    let dc: f32 = (0..3).map(|t| (p[t] - c[t]) * (p[t] - c[t])).sum();
+                    // a sample in the map's own soft band (half way between its sides) says little
+                    let sure = (2.0 * raw.data[at] - 1.0).abs().max(DEPTH_UNSURE);
+                    let wt = sure * sure * (-(dx * dx + dy * dy) / (2.0 * sigma * sigma) - dc / (2.0 * DEPTH_COLOUR * DEPTH_COLOUR)).exp();
+                    acc += wt * raw.data[at];
+                    wsum += wt;
+                }
+            }
+            // (marked as on an edge by its sign: smoothed below, and only there)
+            *v = -(if wsum > 1e-6 && acc.is_finite() { (acc / wsum).clamp(lo, hi) } else { r }) - 1.0;
+        }
+    });
+    // the edge antialiased: each pixel decided alone leaves stair-steps, and lone specks of the
+    // background that happen to look like the subject
+    let on_edge = |v: f32| v < 0.0;
+    let value = |v: f32| if on_edge(v) { -v - 1.0 } else { v };
+    let plain = Plane { width: w, height: h, data: out.data.iter().map(|v| value(*v)).collect() };
+    let soft = lightcraft_raster::blur::gaussian(&plain, DEPTH_AA);
+    for ((v, p), s) in out.data.iter_mut().zip(&plain.data).zip(&soft.data) {
+        *v = if on_edge(*v) { *s } else { *p };
+    }
+    out
+}
+
+/// [`depth_plane`]: how far around a pixel it looks, in the map's cells,
+const DEPTH_REACH: usize = 2;
+/// ... how many samples it takes on each side along each axis,
+const DEPTH_SAMPLES: usize = 6;
+/// ... how far apart the map's values there must be for a pixel to be on an edge,
+const DEPTH_EDGE: f32 = 0.02;
+/// ... the least weight of a sample half way across the map's soft edge,
+const DEPTH_UNSURE: f32 = 0.1;
+/// ... the spatial falloff (cells, Gaussian sigma)
+const DEPTH_SPACE: f32 = 1.0;
+/// ... and the colour falloff (perceptual RGB, the square root of linear, Gaussian sigma).
+const DEPTH_COLOUR: f32 = 0.04;
+/// ... and how much its edges are smoothed (output pixels, Gaussian sigma).
+const DEPTH_AA: f32 = 1.0;
 
 /// A decoded [`SegMask`]: its logits and the normalized rectangle they cover.
 pub struct SegGrid {
@@ -388,11 +476,6 @@ impl SegGrid {
 /// [`sample_seg`]'s window, in grid cells (Gaussian sigma): the width of the band bilinear
 /// enlargement leaves uncertain, about a cell on either side of the contour.
 const SEG_WINDOW: f64 = 1.5;
-/// A Depth Range's edge refinement window, in cells of its depth map: wide enough to reach from
-/// the map's soft edge to the photo's.
-pub(crate) const DEPTH_WINDOW: f64 = 2.5;
-/// A Depth Range's guided-filter regularization (EV² of log luminance).
-pub(crate) const DEPTH_EPS: f32 = 0.004;
 /// [`sample_seg`]'s guided-filter regularization (EV² of log luminance): an edge of ~0.1 EV
 /// contrast counts half.
 const SEG_EPS: f32 = 0.01;
