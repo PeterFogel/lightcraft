@@ -108,7 +108,7 @@ pub(super) fn brush_wheel(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egu
 }
 
 /// The spot a wheel gesture is editing and when it last turned, as `(index, time)`; its edits are one undo step.
-const WHEEL_EDIT: &str = "brush-wheel-edit";
+pub(super) const WHEEL_EDIT: &str = "brush-wheel-edit";
 /// Seconds without a turn that end a wheel gesture.
 const WHEEL_EDIT_PAUSE: f64 = 0.5;
 
@@ -173,7 +173,7 @@ pub(super) fn brush_drag(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui
     let r = s * long;
     let p = ui.painter_at(app.canvas_rect.unwrap_or(map.rect));
     ui.ctx().set_cursor_icon(egui::CursorIcon::None);
-    let band = if remove { spot_band(feather_band(app.ui.tool == "fill", r, f)) } else { (r * (1.0 - f / 100.0), r) };
+    let band = if remove { spot_band(feather_band(matches!(app.ui.tool.as_str(), "fill" | "rebuild"), r, f)) } else { (r * (1.0 - f / 100.0), r) };
     brush_circles(&p, o, band);
     let label = format!("{} {:.0} · {} {:.0}", crate::i18n::tr("Size"), s * 1000.0, crate::i18n::tr("Feather"), f);
     let at = o + vec2(0.0, r + 14.0);

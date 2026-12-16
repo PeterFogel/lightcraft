@@ -893,6 +893,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         feather: base.feather,
                         opacity: 100.0,
                         source_offset: None,
+                        guide: None,
                     };
                     spot.source_offset = pick_source(s, id, &dd, &spot, None);
                     dd.spots.push(spot);
@@ -950,6 +951,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         feather: base.feather,
                         opacity: 100.0,
                         source_offset: None,
+                        guide: None,
                     };
                     spot.source_offset = pick_source(s, id, &dd, &spot, None);
                     dd.spots.push(spot);
@@ -963,7 +965,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Add Remove Spot",
             [],
             None,
-            "{mode?: remove|heal|clone|fill (content-aware), points: [[x,y],…], size?: fraction of long edge, feather?, opacity?, source?: [dx,dy] (default: the best match nearby)} — selects the new spot; returns {index}",
+            "{mode?: remove|heal|clone|fill (content-aware)|rebuild (redrawn by the object removal model), points: [[x,y],…], size?: fraction of long edge, feather?, opacity?, source?: [dx,dy] (default: the best match nearby)} — selects the new spot; returns {index}",
             has_active,
             |s, p| {
                 let mode: SpotMode =
@@ -986,14 +988,21 @@ pub fn specs() -> Vec<CommandSpec> {
                     feather: f64_or(p, "feather", d.feather).clamp(0.0, 100.0),
                     opacity: f64_or(p, "opacity", d.opacity).clamp(0.0, 100.0),
                     source_offset: point(p, "source"),
+                    guide: None,
                 };
                 let mut dd = (*s.develop_of(id).unwrap_or_default()).clone();
-                if spot.source_offset.is_none() && spot.mode != SpotMode::Fill {
+                if spot.source_offset.is_none() && !matches!(spot.mode, SpotMode::Fill | SpotMode::Rebuild) {
                     // resolve the automatic source now: it gets a pin and stays put at every size
                     spot.source_offset = pick_source(s, id, &dd, &spot, None);
                 }
                 dd.spots.push(spot);
                 let n = dd.spots.len();
+                if dd.spots[n - 1].mode == SpotMode::Rebuild {
+                    // the model draws what lies behind before the spot is kept (a spot without it would
+                    // only look like Fill)
+                    let g = crate::rebuild::guide(s, id, &dd, n - 1).map_err(|e| bad("spot.add", e.to_string()))?;
+                    dd.spots[n - 1].guide = Some(g);
+                }
                 s.set_develop(id, dd, "Remove")?;
                 s.active_spot = Some(n - 1);
                 Ok(json!({"index": n - 1}))
@@ -1013,7 +1022,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Edit Spot",
             [],
             None,
-            "{index? (the selected spot), move?: [dx,dy] (the target, normalized), source?: [dx,dy] (offset from the target), moveSource?: [dx,dy], size?, feather?, opacity?, mode?}",
+            "{index? (the selected spot), move?: [dx,dy] (the target, normalized), source?: [dx,dy] (offset from the target), moveSource?: [dx,dy], size?, feather?, opacity?, mode?} — a Rebuild spot that moves or changes size renders as content-aware Fill until spot.rebuild draws it again",
             has_active,
             |s, p| {
                 let c = "spot.update";
@@ -1047,8 +1056,17 @@ pub fn specs() -> Vec<CommandSpec> {
                     if let Some(m) = mode {
                         sp.mode = m;
                     }
+                    // a Rebuild spot that moved or changed size renders as Fill until it is drawn again
+                    // (`spot.rebuild`: the app asks once the drag ends)
+                    if point(p, "move").is_some() || p.get("size").is_some() {
+                        sp.guide = None;
+                    }
                     Ok(())
                 })?;
+                // a spot that just became a Rebuild spot is drawn
+                if mode == Some(SpotMode::Rebuild) && spot_guide_missing(s, i) {
+                    redraw_guide(s, c, i)?;
+                }
                 Ok(json!({"index": i}))
             }
         ),
@@ -1071,6 +1089,27 @@ pub fn specs() -> Vec<CommandSpec> {
                     Ok(())
                 })?;
                 Ok(json!({"index": i, "source": [next.x, next.y]}))
+            }
+        ),
+        cmd!(
+            "spot.rebuild",
+            "Redraw Spot",
+            [],
+            None,
+            "{index? (the selected spot)} — the object removal model draws what lies behind a Rebuild spot again (after earlier spots or the development changed); makes the spot a Rebuild spot",
+            has_active,
+            |s, p| {
+                let c = "spot.rebuild";
+                let i = spot_index(s, p, c)?;
+                if spot_mode(s, i) != Some(SpotMode::Rebuild) {
+                    spots_edit(s, c, "Rebuild", |spots| {
+                        spots[i].mode = SpotMode::Rebuild;
+                        spots[i].source_offset = None;
+                        Ok(())
+                    })?;
+                }
+                redraw_guide(s, c, i)?;
+                Ok(json!({"index": i}))
             }
         ),
         cmd!("spot.delete", "Delete Spot", [], None, "{index? (the selected spot)}", has_active, |s, p| {
@@ -1170,6 +1209,27 @@ fn spot_index(s: &Session, p: &Value, c: &str) -> Result<usize> {
         return Err(bad(c, "no such spot"));
     }
     Ok(i)
+}
+
+/// The mode of the active photo's spot `i`.
+fn spot_mode(s: &Session, i: usize) -> Option<SpotMode> {
+    let id = s.active()?;
+    s.develop_of(id)?.spots.get(i).map(|sp| sp.mode)
+}
+
+/// Whether the active photo's spot `i` has no guide.
+fn spot_guide_missing(s: &Session, i: usize) -> bool {
+    s.active().and_then(|id| s.develop_of(id)).and_then(|d| d.spots.get(i).map(|sp| sp.guide.is_none())).unwrap_or(false)
+}
+
+/// Draws Rebuild spot `i`'s guide again (the model looks at the photo as it is now).
+fn redraw_guide(s: &mut Session, c: &str, i: usize) -> Result<()> {
+    let id = s.active().ok_or_else(|| bad(c, "no active photo"))?;
+    let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
+    let g = crate::rebuild::guide(s, id, &d, i).map_err(|e| bad(c, e.to_string()))?;
+    let Some(sp) = d.spots.get_mut(i) else { return Err(bad(c, "no such spot")) };
+    sp.guide = Some(g);
+    s.set_develop(id, d, "Rebuild")
 }
 
 fn spots_edit(s: &mut Session, c: &str, label: &str, f: impl FnOnce(&mut Vec<Spot>) -> Result<()>) -> Result<()> {

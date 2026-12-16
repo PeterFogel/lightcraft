@@ -1134,6 +1134,7 @@ fn windows_match() {
             feather: 30.0,
             opacity: 100.0,
             source_offset: Some(Point::new(0.15, 0.0)),
+            guide: None,
             ..Default::default()
         });
     }));
@@ -1513,6 +1514,7 @@ fn spots_match() {
         feather,
         opacity: 100.0,
         source_offset: off.map(|o| Point::new(o.0, o.1)),
+        guide: None,
     };
     let sets: Vec<(&str, Vec<Spot>)> = vec![
         ("clone", vec![spot(SpotMode::Clone, &[(0.3, 0.4)], 0.04, 40.0, Some((0.15, 0.05)))]),

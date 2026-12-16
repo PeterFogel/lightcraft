@@ -59,6 +59,7 @@ mod presets_scale;
 mod preview_prep;
 mod print;
 mod process;
+mod rebuild;
 mod recheck;
 mod relocate;
 mod segment;

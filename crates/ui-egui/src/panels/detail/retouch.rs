@@ -18,7 +18,7 @@ pub(super) struct SpotBodies {
 
 /// How far from its stroke a spot is drawn (its outline) and can be grabbed, on a photo whose long edge is `long` on screen.
 pub(super) fn grab_radius(s: &lightcraft_develop::Spot, long: f64) -> f32 {
-    feather_band(s.mode == SpotMode::Fill, (s.size * long) as f32, s.feather as f32).1 + OUTLINE_GAP
+    feather_band(matches!(s.mode, SpotMode::Fill | SpotMode::Rebuild), (s.size * long) as f32, s.feather as f32).1 + OUTLINE_GAP
 }
 pub(super) const SPOT_BODIES: &str = "remove-spot-bodies";
 
@@ -37,6 +37,7 @@ pub(crate) fn spot_brush(tool: &str) -> Option<&'static str> {
     match tool {
         "remove" => Some("remove"),
         "fill" => Some("fill"),
+        "rebuild" => Some("rebuild"),
         "heal" => Some("heal"),
         "clone" => Some("clone"),
         _ => None,
@@ -49,6 +50,7 @@ pub(crate) fn spot_brush(tool: &str) -> Option<&'static str> {
 /// The Tool Overlay mode (Shift+H) says which spots show; a hidden spot can't be grabbed, so a
 /// click there adds a new one.
 pub(super) fn remove_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, map: &CanvasMap, d: &DevelopSettings) {
+    redraw_stale(app, ui, d);
     let long = (map.rect.width().max(map.rect.height())) as f64;
     let active = app.session.active_spot.filter(|i| *i < d.spots.len());
     let (mode, live) = (app.ui.tool_overlay, pins_live(app, resp, map));
@@ -71,7 +73,7 @@ pub(super) fn remove_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &
     let mut bodies: Vec<(usize, bool, Vec<Pos2>, f32)> = Vec::new();
     let clip = p.clip_rect();
     for (i, s) in d.spots.iter().enumerate() {
-        let band = feather_band(s.mode == SpotMode::Fill, (s.size * long) as f32, s.feather as f32);
+        let band = feather_band(matches!(s.mode, SpotMode::Fill | SpotMode::Rebuild), (s.size * long) as f32, s.feather as f32);
         let r = grab_radius(s, long);
         let sel = Some(i) == active;
         if !mode.shows(sel, live) {
@@ -107,7 +109,7 @@ pub(super) fn remove_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &
         return;
     }
     let r = (app.ui.remove_size as f64 * long) as f32;
-    let band = feather_band(app.ui.tool == "fill", r, app.ui.remove_feather);
+    let band = feather_band(matches!(app.ui.tool.as_str(), "fill" | "rebuild"), r, app.ui.remove_feather);
     let hit = |q: Pos2| spot_under(&bodies, active, q);
     let hover = resp.hover_pos().and_then(hit);
     // the mouse wheel resizes the spot under the pointer instead of the brush (`brush_wheel`, next frame)
@@ -183,6 +185,29 @@ pub(super) fn remove_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &
             "spot.add",
             json!({"mode": mode, "points": pts, "size": app.ui.remove_size, "feather": app.ui.remove_feather, "opacity": app.ui.remove_opacity}),
         );
+    }
+}
+
+/// A Rebuild spot that moved or changed size (by pointer, keys, wheel or slider) renders as Fill
+/// until the model draws it again: once nothing is being dragged, the first such spot is drawn. A
+/// spot whose drawing failed is not tried again until the photo's settings change (the error shows
+/// once).
+fn redraw_stale(app: &mut LightcraftApp, ui: &egui::Ui, d: &DevelopSettings) {
+    let busy = app.gesture.is_some()
+        || ui.input(|i| i.pointer.any_down())
+        || ui.data(|m| m.get_temp::<(usize, f64)>(egui::Id::unique(super::brush::WHEEL_EDIT)).is_some());
+    let Some(i) = d.spots.iter().position(|s| s.mode == SpotMode::Rebuild && s.guide.is_none()) else { return };
+    if busy {
+        return;
+    }
+    let key = egui::Id::unique("lc-rebuild-failed");
+    let tried = (app.session.active().map(|p| p.0), d.hash64());
+    if ui.data(|m| m.get_temp::<(Option<u64>, u64)>(key)) == Some(tried) {
+        return;
+    }
+    if let Err(e) = app.run("spot.rebuild", json!({"index": i})) {
+        ui.data_mut(|m| m.insert_temp(key, tried));
+        app.toast(ui.ctx(), e);
     }
 }
 

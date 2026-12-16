@@ -1312,6 +1312,9 @@ pub enum SpotMode {
     Clone,
     /// Content-aware: the spot is rebuilt from patches of its surroundings (no single source).
     Fill,
+    /// Rebuilt with an AI model's drawing of what lies behind ([`Spot::guide`]) and the photo's
+    /// own fine detail; without a guide it renders as [`SpotMode::Fill`].
+    Rebuild,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1326,11 +1329,15 @@ pub struct Spot {
     pub opacity: f64,
     /// Source offset (normalized) from the target; None = auto (content-aware remove).
     pub source_offset: Option<Point>,
+    /// A [`SpotMode::Rebuild`] spot's drawing of what lies behind it (computed by the app with
+    /// the model when the spot is made or changed).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guide: Option<crate::SpotGuide>,
 }
 
 impl Default for Spot {
     fn default() -> Self {
-        Self { mode: SpotMode::Remove, points: Vec::new(), size: 0.02, feather: 50.0, opacity: 100.0, source_offset: None }
+        Self { mode: SpotMode::Remove, points: Vec::new(), size: 0.02, feather: 50.0, opacity: 100.0, source_offset: None, guide: None }
     }
 }
 

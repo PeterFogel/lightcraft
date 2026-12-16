@@ -1282,6 +1282,12 @@ fn ui_commands_8(app: &mut LightcraftApp, _ctx: &egui::Context, id: &str, p: &Va
                     app.ui.view = ViewMode::Detail;
                     app.ui.tool = "wbPicker".into();
                 }
+                // the Remove panel's brushes (its Mode)
+                "remove" | "fill" | "rebuild" | "heal" | "clone" => {
+                    app.ui.right = RightPanel::Remove;
+                    app.ui.view = ViewMode::Detail;
+                    app.ui.tool = tool.into();
+                }
                 other => return Some(Err(format!("unknown tool `{other}`"))),
             }
             Ok(Value::Null)
