@@ -17,6 +17,7 @@ pub(crate) mod denoise;
 mod develop;
 pub(crate) use develop::{prepare_photo_for_wb_partial, wb_partial_names_one_field};
 mod color_contrast;
+mod depth;
 mod edit;
 mod export;
 pub(crate) mod face_detect;
@@ -155,6 +156,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(develop::specs());
         v.extend(face_retouch::specs());
         v.extend(color_contrast::specs());
+        v.extend(depth::specs());
         v.extend(match_colors::specs());
         v.extend(match_edited::specs());
         v.extend(color::specs());

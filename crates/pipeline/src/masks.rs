@@ -317,6 +317,24 @@ pub fn shape_alpha(shape: &MaskShape, frame: &Frame, w: usize, h: usize, img: &R
             s.data.iter_mut().for_each(|v| *v = 1.0 - *v);
             out = s;
         }
+        MaskShape::DepthRange { lo, hi, feather, depth: Some(depth) } => {
+            // the stored depth map at each pixel, its edges snapped to the photo's, then the range
+            if let Some(grid) = SegGrid::new(depth) {
+                let m = frame.out_to_mask(w, h);
+                for_rows(&mut out.data, w, |y, row| {
+                    for (x, v) in row.iter_mut().enumerate() {
+                        *v = SegMask::depth_of(grid.logit(m.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5))));
+                    }
+                });
+                let cell = grid.cell_px(frame, w);
+                if cell >= 1.0 {
+                    guided_cross_fast(log_l, &mut out, (SEG_WINDOW * cell) as f32, SEG_EPS, |_| 1.0);
+                }
+                let (lo, hi, f) = (*lo as f32, *hi as f32, *feather as f32);
+                out.map_in_place(|d| lightcraft_develop::depth_alpha(d, lo, hi, f));
+            }
+        }
+        // (a Depth Range without a depth map selects nothing)
         MaskShape::DepthRange { .. } | MaskShape::Landscape { .. } => {}
     }
     out

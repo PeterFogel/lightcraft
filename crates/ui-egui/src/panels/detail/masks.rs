@@ -368,6 +368,9 @@ pub(super) fn mask_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &eg
     if adjusting(app) {
         painter.set_invisible();
     }
+    if !adjusting(app) {
+        depth_map_overlay(app, ui, map, d, clip);
+    }
     let p = &painter;
     // (mask, component, handle, screen position) of everything that can be grabbed
     let mut grips: Vec<(u32, usize, u8, Pos2)> = Vec::new();
@@ -1099,4 +1102,74 @@ mod region_drag_tests {
         assert!((moved.x0 - 0.3).abs() < 0.02 && (moved.y0 - 0.25).abs() < 0.02, "moved by the drag: {moved:?}");
         assert!(moved.x0 >= 0.0 && moved.y0 >= 0.0 && moved.x1 <= 1.0 && moved.y1 <= 1.0, "inside the photo: {moved:?}");
     }
+}
+
+/// Show Depth Map: the selected mask's depth map over the photo (near light, far dark), the part its
+/// Depth Range selects tinted in the accent colour. Drawn as a mesh through the mask's coordinates,
+/// so it follows the crop, rotation and zoom.
+fn depth_map_overlay(app: &LightcraftApp, ui: &egui::Ui, map: &CanvasMap, d: &DevelopSettings, clip: Rect) {
+    if !app.ui.depth_map {
+        return;
+    }
+    let Some(m) = d.masks.iter().find(|m| Some(m.id) == app.session.active_mask) else {
+        return;
+    };
+    let Some((lo, hi, feather, grid)) = m.components.iter().find_map(|c| match &c.shape {
+        MaskShape::DepthRange { lo, hi, feather, depth: Some(g) } => Some((*lo as f32, *hi as f32, *feather as f32, g)),
+        _ => None,
+    }) else {
+        return;
+    };
+    let tint = Tokens::get(ui.ctx()).accent;
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (&grid.data, grid.side, lo.to_bits(), hi.to_bits(), feather.to_bits(), tint.to_array()).hash(&mut h);
+        h.finish()
+    };
+    let id = egui::Id::unique("depth-map-texture");
+    let cached: Option<(u64, egui::TextureHandle)> = ui.ctx().data(|data| data.get_temp(id));
+    let tex = match cached {
+        Some((k, t)) if k == key => t,
+        _ => {
+            let Some(logits) = grid.logits() else {
+                return;
+            };
+            let side = grid.side as usize;
+            let [tr, tg, tb, _] = tint.to_array();
+            let pixels: Vec<u8> = logits
+                .iter()
+                .flat_map(|l| {
+                    let depth = lightcraft_develop::SegMask::depth_of(*l);
+                    let g = 235.0 - depth * 215.0;
+                    let a = 0.55 * lightcraft_develop::depth_alpha(depth, lo, hi, feather);
+                    let mix = |c: u8| (g * (1.0 - a) + f32::from(c) * a).round().clamp(0.0, 255.0) as u8;
+                    [mix(tr), mix(tg), mix(tb), 255]
+                })
+                .collect();
+            let img = egui::ColorImage::from_rgba_unmultiplied([side, side], &pixels);
+            let t = ui.ctx().load_texture("depth-map", img, egui::TextureOptions::LINEAR);
+            ui.ctx().data_mut(|data| data.insert_temp(id, (key, t.clone())));
+            t
+        }
+    };
+    let map = map.for_mask(m.on_photo);
+    const N: usize = 32;
+    let mut mesh = egui::Mesh::with_texture(tex.id());
+    for j in 0..=N {
+        for i in 0..=N {
+            let (u, v) = (i as f32 / N as f32, j as f32 / N as f32);
+            let q = map.screen(Point::new(f64::from(u), f64::from(v)));
+            mesh.vertices.push(egui::epaint::Vertex { pos: q, uv: pos2(u, v), color: Color32::WHITE });
+        }
+    }
+    let row = (N + 1) as u32;
+    for j in 0..N as u32 {
+        for i in 0..N as u32 {
+            let a = j * row + i;
+            mesh.add_triangle(a, a + 1, a + row);
+            mesh.add_triangle(a + 1, a + row + 1, a + row);
+        }
+    }
+    ui.painter_at(map.rect.intersect(clip)).add(egui::Shape::mesh(mesh));
 }

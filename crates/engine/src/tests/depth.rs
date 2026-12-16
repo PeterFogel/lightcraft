@@ -1,0 +1,49 @@
+//! Depth Range masks (`mask.add` kind `depthRange`): the depth map is computed once and reused, and
+//! without the depth model the mask is refused with what to do.
+
+use lightcraft_develop::{MaskShape, SegMask};
+use serde_json::json;
+
+use crate::Session;
+
+fn depth_grids(s: &Session) -> Vec<Option<SegMask>> {
+    let id = s.active().unwrap();
+    s.develop_of(id)
+        .unwrap()
+        .masks
+        .iter()
+        .flat_map(|m| m.components.iter())
+        .filter_map(|c| match &c.shape {
+            MaskShape::DepthRange { depth, .. } => Some(depth.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_depth_mask_without_the_model_is_refused_and_a_stored_depth_map_is_reused() {
+    let mut s = Session::with_demo();
+    s.segmenter.dir = Some(std::env::temp_dir().join(format!("lc-no-depth-{}", std::process::id())).join("sam3"));
+    let e = s.execute("mask.add", &json!({"kind": "depthRange"})).unwrap_err().to_string();
+    assert!(e.contains("depth"), "says what is missing: {e}");
+    assert!(depth_grids(&s).is_empty(), "no empty mask is left behind");
+
+    // a depth map passed in needs no model; a second Depth Range on the photo reuses it
+    let map = SegMask::from_depth(8, &(0..64).map(|i| (i / 8) as f32 / 7.0).collect::<Vec<_>>());
+    s.execute("mask.add", &json!({"kind": "depthRange", "depth": map})).unwrap();
+    s.execute("mask.add", &json!({"kind": "depthRange", "lo": 0.0, "hi": 0.3})).unwrap();
+    let grids = depth_grids(&s);
+    assert_eq!(grids.len(), 2);
+    assert_eq!(grids[0], grids[1], "the second mask took the stored map");
+}
+
+#[test]
+fn a_depth_grid_puts_the_nearest_at_0_and_the_farthest_at_1() {
+    // inverse depths: larger = nearer, growing down the image
+    let (w, h) = (40, 30);
+    let values: Vec<f32> = (0..w * h).map(|i| (i / w) as f32).collect();
+    let g = crate::depth::to_grid(&values, w, h, 16);
+    let row = |y: usize| g[y * 16..(y + 1) * 16].iter().sum::<f32>() / 16.0;
+    assert!(row(0) > 0.9 && row(15) < 0.1, "top far {}, bottom near {}", row(0), row(15));
+    assert!((1..16).all(|y| row(y) <= row(y - 1)), "farther up the image");
+}

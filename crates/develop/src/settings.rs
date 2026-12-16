@@ -1106,10 +1106,16 @@ pub enum MaskShape {
         lo_feather: f64,
         hi_feather: f64,
     },
+    /// Depth range: the parts of the photo between `lo` and `hi` (0 nearest … 1 farthest of the
+    /// photo's own depths), with a linear falloff `feather` wide on each side ([`depth_alpha`]).
+    /// `depth` is the photo's depth map, computed once by a depth model and stored like an AI
+    /// selection ([`crate::SegMask::from_depth`]), so rendering never needs the model.
     DepthRange {
         lo: f64,
         hi: f64,
         feather: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        depth: Option<crate::SegMask>,
     },
     /// AI / automatic selections, evaluated by a segmenter.
     Subject,
@@ -1210,7 +1216,7 @@ impl Default for Mask {
 
 impl DevelopSettings {
     /// Calls `f` for every segmentation grid stored in these settings (the `seg` and `detail`
-    /// of Object and Prompt mask shapes).
+    /// of Object and Prompt mask shapes, and the depth map of a Depth Range).
     pub fn visit_seg_masks(&self, f: &mut impl FnMut(&crate::SegMask)) {
         for mask in &self.masks {
             for component in &mask.components {
@@ -1248,6 +1254,7 @@ fn visit_shape(shape: &MaskShape, f: &mut impl FnMut(&crate::SegMask)) {
                 f(d);
             }
         }
+        MaskShape::DepthRange { depth: Some(depth), .. } => f(depth),
         _ => {}
     }
 }
@@ -1270,6 +1277,7 @@ fn visit_shape_mut(shape: &mut MaskShape, f: &mut impl FnMut(&mut crate::SegMask
                 f(d);
             }
         }
+        MaskShape::DepthRange { depth: Some(depth), .. } => f(depth),
         _ => {}
     }
 }
@@ -1577,4 +1585,13 @@ impl DevelopSettings {
         s.effects.clarity = add(s.effects.clarity, h.sdr_clarity);
         std::borrow::Cow::Owned(s)
     }
+}
+
+/// How much of a point at depth `d` (0 nearest … 1 farthest) a Depth Range selects: 1 between
+/// `lo` and `hi`, falling off linearly to 0 over `feather` on each side.
+pub fn depth_alpha(d: f32, lo: f32, hi: f32, feather: f32) -> f32 {
+    let f = feather.max(1e-4);
+    let up = ((d - (lo - f)) / f).clamp(0.0, 1.0);
+    let down = (((hi + f) - d) / f).clamp(0.0, 1.0);
+    up.min(down)
 }

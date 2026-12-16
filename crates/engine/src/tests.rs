@@ -20,6 +20,7 @@ mod crop_aspect;
 mod dcp;
 mod dcp_corpus;
 mod denoise;
+mod depth;
 mod export;
 mod face_models;
 #[cfg(not(target_arch = "wasm32"))]

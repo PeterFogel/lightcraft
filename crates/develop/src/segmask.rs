@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize, Serializer};
 /// Logits are stored in steps of 1/`SCALE`, clamped to ±127/`SCALE` (≈ ±15.9: a sigmoid of
 /// 1 − 1.2e-7, i.e. fully in or out).
 const SCALE: f32 = 8.0;
+/// The logit span a depth map's 0..1 takes ([`SegMask::from_depth`]): just inside the ±127/`SCALE` range.
+pub const DEPTH_SPAN: f32 = 31.0;
 /// Largest grid a stored segmentation may claim (hostile input caps the allocation).
 pub const MAX_SIDE: usize = 1024;
 
@@ -49,6 +51,18 @@ impl SegMask {
     /// From `side × side` logits over the part `rect` of the image.
     pub fn from_logits_in(side: usize, logits: &[f32], rect: [f64; 4]) -> SegMask {
         SegMask { rect: Some(rect), ..SegMask::from_logits(side, logits) }
+    }
+
+    /// A depth map (`side × side` depths, 0 nearest … 1 farthest) stored as a grid: depth `d` is
+    /// the logit `(d − ½) · DEPTH_SPAN`, so a 0..1 depth takes 248 steps ([`SegMask::depth_of`]).
+    pub fn from_depth(side: usize, depths: &[f32]) -> SegMask {
+        let logits: Vec<f32> = depths.iter().map(|d| (d.clamp(0.0, 1.0) - 0.5) * DEPTH_SPAN).collect();
+        SegMask::from_logits(side, &logits)
+    }
+
+    /// The depth a stored (bilinearly sampled) logit of a [`SegMask::from_depth`] grid stands for.
+    pub fn depth_of(logit: f32) -> f32 {
+        (logit / DEPTH_SPAN + 0.5).clamp(0.0, 1.0)
     }
 
     /// The covered part, normalized (the whole image without a `rect`); `None` when damaged.

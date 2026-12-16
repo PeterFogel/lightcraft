@@ -94,7 +94,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 0, bottom: 10 }).show(ui, |ui| {
         ui.label(egui::RichText::new(crate::i18n::tr("Create New Mask")).color(t.text_dim));
         ui.add_space(6.0);
-        let tiles: [(&str, &str, Icon); 10] = [
+        let tiles: [(&str, &str, Icon); 11] = [
             ("object", "Object", Icon::Subject),
             ("prompt", "Describe", Icon::Subject),
             ("subject", "Subject", Icon::Subject),
@@ -105,6 +105,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             ("radial", "Radial", Icon::Radial),
             ("luminanceRange", "Luminance", Icon::Sliders),
             ("colorRange", "Color", Icon::Picker),
+            ("depthRange", "Depth", Icon::Sliders),
         ];
         // four 52 pt tiles a row when they and their labels fit, else fewer (wider for a long label)
         let widest = |size: f32| {
@@ -140,6 +141,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                         }
                         "object" => start_object(app, ui.ctx(), "new"),
                         "prompt" => start_describe(app, "new"),
+                        "depthRange" => new_depth_mask(app, ui.ctx()),
                         "brush" => {
                             let _ = app.run("tool.brush", json!({"new": true}));
                         }
@@ -680,6 +682,9 @@ fn range_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, comp: usize, shape
                 }
             }
         }
+        MaskShape::DepthRange { lo, hi, feather, depth } => {
+            depth_controls(app, ui, comp, (*lo, *hi, *feather), depth.as_ref());
+        }
         MaskShape::Object { edge, .. } | MaskShape::Prompt { edge, .. } => {
             // Edge: how crisp the selection's border is (−100 hard … 0 as computed … 100 soft)
             let spec = ControlSpec {
@@ -1025,6 +1030,103 @@ fn intersect_mark(painter: &egui::Painter, rect: Rect, color: egui::Color32) {
     }));
     points.push(pos2(c.x + r, c.y + 4.0));
     painter.add(egui::Shape::line(points, Stroke::new(1.2, color)));
+}
+
+/// The Depth tile: a Depth Range of the far half of the photo. Without the depth model, its download
+/// starts (the click asked for it) and the tile works once it is done.
+fn new_depth_mask(app: &mut LightcraftApp, ctx: &egui::Context) {
+    if lightcraft_engine::depth::AVAILABLE && !lightcraft_engine::depth::installed(&app.session) {
+        match app.run("depth.model.download", json!({})) {
+            Ok(_) => app.toast(ctx, crate::i18n::tr("Downloading the depth model (99 MB)… Click Depth again when it is done")),
+            Err(e) => app.toast(ctx, e),
+        }
+        return;
+    }
+    if let Err(e) = app.run("mask.add", json!({"kind": "depthRange", "name": "Depth"})) {
+        app.toast(ctx, e);
+    }
+}
+
+/// A Depth Range's controls: the near → far bar with the selected span (drag its ends), Smoothness
+/// (the falloff on both sides) and Show Depth Map.
+fn depth_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, comp: usize, range: (f64, f64, f64), depth: Option<&lightcraft_develop::SegMask>) {
+    let t = Tokens::get(ui.ctx());
+    let (lo, hi, feather) = range;
+    let update = |app: &mut LightcraftApp, lo: f64, hi: f64, feather: f64| {
+        let shape = MaskShape::DepthRange { lo, hi, feather, depth: depth.cloned() };
+        let _ = app.run("mask.update", json!({"component": comp, "shape": shape}));
+    };
+    if depth.is_none() {
+        ui.label(egui::RichText::new(crate::i18n::tr("No depth map: delete this mask and add a Depth mask again")).color(t.text_dim).size(11.5));
+        return;
+    }
+    ui.label(egui::RichText::new(crate::i18n::tr("Select Depth Range (near … far)")).color(t.text_dim).size(11.5));
+    let w = ui.available_width().min(240.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 18.0), Sense::click_and_drag());
+    crate::widgets::announce(&resp, crate::i18n::tr("Select Depth Range (near … far)"));
+    register(ui, format!("depthRange:{comp}"), rect);
+    let p = ui.painter();
+    // near (light) → far (dark), as the depth map shows them
+    let n = 24;
+    for k in 0..n {
+        let a = k as f32 / n as f32;
+        let r =
+            Rect::from_min_max(pos2(rect.left() + a * w, rect.top() + 4.0), pos2(rect.left() + (a + 1.0 / n as f32) * w + 0.5, rect.bottom() - 4.0));
+        p.rect_filled(r, 0.0, egui::Color32::from_gray((235.0 - a * 215.0) as u8));
+    }
+    let x = |v: f64| rect.left() + v.clamp(0.0, 1.0) as f32 * w;
+    p.rect_stroke(
+        Rect::from_min_max(pos2(x(lo), rect.top() + 2.0), pos2(x(hi), rect.bottom() - 2.0)),
+        2.0,
+        Stroke::new(1.5, t.accent),
+        egui::StrokeKind::Middle,
+    );
+    for v in [lo, hi] {
+        p.circle_filled(pos2(x(v), rect.center().y), 5.0, egui::Color32::WHITE);
+        p.circle_stroke(pos2(x(v), rect.center().y), 5.0, Stroke::new(1.0, egui::Color32::from_gray(40)));
+    }
+    let handle_id = resp.id.with("depth-handle");
+    let nearer_low = |px: f32| (px - x(lo)).abs() <= (px - x(hi)).abs();
+    if resp.drag_started() {
+        if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
+            ui.data_mut(|d| d.insert_temp(handle_id, nearer_low(origin.x)));
+        }
+        let _ = app.run("develop.beginInteraction", json!({"label": "Depth Range"}));
+    }
+    if (resp.dragged() || resp.clicked())
+        && let Some(pos) = resp.interact_pointer_pos()
+    {
+        let v = (((pos.x - rect.left()) / w) as f64).clamp(0.0, 1.0);
+        let low = if resp.dragged() { ui.data(|d| d.get_temp::<bool>(handle_id)).unwrap_or_else(|| nearer_low(pos.x)) } else { nearer_low(pos.x) };
+        let (nlo, nhi) = if low { (v.min((hi - 0.01).max(0.0)), hi) } else { (lo, v.max((lo + 0.01).min(1.0))) };
+        update(app, nlo, nhi, feather);
+    }
+    if resp.drag_stopped() {
+        ui.data_mut(|d| d.remove::<bool>(handle_id));
+        let _ = app.run("develop.endInteraction", json!({}));
+    }
+    let smooth = ControlSpec {
+        id: "depthSmoothness",
+        label: "Smoothness",
+        section: Section::Light,
+        min: 0.0,
+        max: 100.0,
+        default: 30.0,
+        step: 1.0,
+        decimals: 0,
+        track: Track::Plain,
+    };
+    let out = slider(ui, &smooth, (feather / 0.5 * 100.0).clamp(0.0, 100.0), true, None);
+    apply_slider_out(app, &smooth, out, |app, v| {
+        let shape = MaskShape::DepthRange { lo, hi, feather: v / 100.0 * 0.5, depth: depth.cloned() };
+        app.run("mask.update", json!({"component": comp, "shape": shape}))
+    });
+    let mut map = app.ui.depth_map;
+    let r = ui.checkbox(&mut map, crate::i18n::tr("Show Depth Map"));
+    register(ui, format!("check:depthMap{comp}"), r.rect);
+    if r.changed() {
+        app.ui.depth_map = map;
+    }
 }
 
 #[cfg(test)]
