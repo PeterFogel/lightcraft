@@ -1023,7 +1023,7 @@ fn hover_view<'a>(
     tag: Option<&camera_jpeg::CameraJpeg>,
 ) -> Option<(&'a crate::render::Tex, &'a str)> {
     if let Some(tex) = camera_jpeg::shown(app, tag) {
-        return Some((tex, crate::i18n::tr("Camera JPEG")));
+        return Some((tex, tag.map_or("", |t| t.shown_label())));
     }
     let (_key, label) = hover_key?;
     app.renderer.textures.get(&Slot::Hover).filter(|t| t.photo == id).map(|tex| (tex, label.as_str()))

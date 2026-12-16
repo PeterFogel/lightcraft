@@ -106,7 +106,9 @@
 ### Fork: the camera JPEG of a RAW+JPEG pair, one point away
 - In this fork, pairing is on by default (Settings ▸ Import). In the grid a pair's badge reads RAW+JPEG instead of a
   count; in the loupe a JPEG tag sits at the photo's bottom left, and while the pointer rests on it (or it has the
-  keyboard focus) the loupe shows the camera's JPEG, labelled Camera JPEG, instead of the raw.
+  keyboard focus) the loupe shows the camera's JPEG, labelled Camera JPEG, instead of the raw. The tag's chevron opens
+  a menu: RAW or JPEG as the main photo of the pair (the tag then reads RAW and shows the raw), or keep the JPEG as a
+  separate photo.
 
 ### A raw and its JPEG can show as one photo
 - A camera set to RAW+JPEG writes `DSC_0001.NEF` and `DSC_0001.JPG`, and the library showed every picture twice.
