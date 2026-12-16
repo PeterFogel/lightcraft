@@ -135,7 +135,7 @@ pub(super) fn import_tab(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens)
     hint(
         ui,
         t,
-        "A raw takes the profile named after its film simulation (import the Fuji profiles first) and the recipe's dynamic range, highlight and shadow tone, colour, clarity, grain and Color Chrome. Photo › Color & Retouch › Apply Camera Recipe does the same for photos already in the library.",
+        "A raw takes the camera profile named after its film simulation and the recipe's dynamic range, highlight and shadow tone, colour, clarity, grain and Color Chrome. Without such a profile the raw keeps the look fitted to the camera JPEG, which already holds the recipe, and only clarity and grain are added. Photo › Color & Retouch › Apply Camera Recipe does the same for photos already in the library.",
     );
     heading(ui, t, "XMP sidecars");
     let mut xmp = app.session.xmp;

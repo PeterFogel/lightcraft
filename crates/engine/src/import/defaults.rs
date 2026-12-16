@@ -47,9 +47,7 @@ pub struct ImportDefaults {
     pub pair_raw_jpeg: bool,
     /// Fork: start each imported Fujifilm raw from the camera recipe in its file
     /// (`develop.applyFujiRecipe`): the profile named after its film simulation, DR, tone, colour,
-    /// grain. Off by default: a RAF's starting look is already fitted to the camera JPEG inside
-    /// it (`camera_preview`), which holds the recipe, so the amounts are to be measured on
-    /// RAW+JPEG pairs before this goes on for every import.
+    /// grain, each counted once (see `cmd::fuji_recipe`). On by default.
     pub apply_fuji_recipe: bool,
 }
 
@@ -68,7 +66,7 @@ impl Default for ImportDefaults {
             auto_album: None,
             show_on_card: false,
             pair_raw_jpeg: true,
-            apply_fuji_recipe: false,
+            apply_fuji_recipe: true,
         }
     }
 }

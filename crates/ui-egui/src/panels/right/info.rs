@@ -323,7 +323,7 @@ fn recipe_card(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             if let Some(name) = recipe["filmSimulation"].as_str()
                 && recipe["profile"].is_null()
             {
-                ui.label(dim(&crate::i18n::tr_format!("No imported profile for {name}", name = name)));
+                ui.label(dim(&crate::i18n::tr_format!("No camera profile for {name}: the look stays as the camera JPEG has it", name = name)));
             }
             if text_button(ui, "info:applyRecipe", "Apply Camera Recipe", false).clicked() {
                 let _ = app.run("develop.applyFujiRecipe", json!({"ids": [id.0]}));

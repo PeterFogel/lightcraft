@@ -6,19 +6,16 @@
 //! clarity, sharpness and noise reduction. `photo.fujiRecipe` lists them; `develop.applyFujiRecipe`
 //! gives a raw the closest LightCraft settings, so it opens looking like the camera's JPEG of it:
 //!
-//! - the film simulation picks the imported profile named after it (a "Fuji Classic Chrome" LUT or
-//!   camera profile; the shortest name that holds the simulation's name wins, so "Fuji Eterna" is
-//!   Eterna and "Fuji Eterna Bleach Bypass" is Bleach Bypass); without one the profile is left alone
-//!   and the result says which simulation had no profile;
+//! - the film simulation picks the imported camera profile named after it ("Fuji Classic Chrome";
+//!   the shortest name that holds the simulation's name wins, so "Fuji Eterna" is Eterna and "Fuji
+//!   Eterna Bleach Bypass" is Bleach Bypass), and the rest of the recipe goes on top of it; without
+//!   one the raw keeps the look fitted to its camera JPEG, which already holds the recipe, and only
+//!   clarity and grain are added ([`apply`]: every part of the recipe counts once);
 //! - DR200 / DR400 record the raw one / two stops darker and lift it in the JPEG: exposure +1 / +2
 //!   with highlights held back;
 //! - highlight and shadow tone, colour, clarity, grain, Color Chrome and FX Blue map to the closest
 //!   sliders, a fixed amount per camera step ([`STEP`]); these amounts are first estimates, to be
 //!   fitted to RAW+JPEG pairs of the same scenes.
-//!
-//! A RAF's starting look is already fitted to the camera JPEG inside it (`camera_preview`), and that
-//! JPEG was made with the recipe: on top of it the amounts here can count the recipe twice, which
-//! is why import leaves this off until they are measured on RAW+JPEG pairs.
 //!
 //! White balance stays As Shot: the camera's recorded white already holds its shift. Sharpness and
 //! noise reduction are listed only: the camera's JPEG processing is not the raw pipeline's.
@@ -164,13 +161,18 @@ fn squash(s: &str) -> String {
     s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
 }
 
-/// The imported profile (LUT or camera profile) for a film simulation: the shortest name that
-/// holds the simulation's name ("Fuji Eterna" for Eterna, not "Fuji Eterna Bleach Bypass").
+/// The imported camera profile (`.dcp`) for a film simulation: the shortest name that holds the
+/// simulation's name ("Fuji Eterna" for Eterna, not "Fuji Eterna Bleach Bypass"). Only camera
+/// profiles: they replace the raw's colour model, so the film simulation is rendered once. A LUT
+/// profile goes on top of the look fitted to the camera JPEG, which already holds the simulation.
 pub fn profile_for(s: &Session, film: &str) -> Option<(String, String)> {
+    best_named(s.dcp_profiles.iter().map(|p| (p.id.clone(), p.name.clone())), film)
+}
+
+/// Of `(id, name)` profiles, the one for `film` (see [`profile_for`]).
+fn best_named(profiles: impl Iterator<Item = (String, String)>, film: &str) -> Option<(String, String)> {
     let want = squash(film);
-    let luts = s.lut_profiles.iter().map(|p| (p.id.clone(), p.name.clone()));
-    let dcps = s.dcp_profiles.iter().map(|p| (p.id.clone(), p.name.clone()));
-    luts.chain(dcps)
+    profiles
         .filter(|(_, name)| {
             let n = squash(name);
             // Eterna must not take Eterna Bleach Bypass
@@ -179,12 +181,26 @@ pub fn profile_for(s: &Session, film: &str) -> Option<(String, String)> {
         .min_by_key(|(_, name)| name.len())
 }
 
+/// Controls a global fit to the camera JPEG can't learn (local contrast, grain): the only part of
+/// a recipe applied over the fitted look, which already holds the rest.
+fn local_only(control: &str) -> bool {
+    control.starts_with("grain.") || control == "effects.clarity"
+}
+
 /// `settings` started from `recipe`: its profile (when there is one) and its slider values.
+///
+/// Applied once: with a camera profile for the film simulation the raw renders from that profile
+/// (not from the look fitted to its JPEG), so the whole recipe goes on; without one the raw keeps
+/// the fitted look, which already holds the film simulation, tone and colour, and only clarity and
+/// grain are added. A photo on a camera profile for another simulation goes back to the fitted look.
 fn apply(d: &mut DevelopSettings, recipe: &Recipe, profile: Option<&str>) {
-    if let Some(id) = profile {
-        d.profile.id = id.to_string();
+    match profile {
+        Some(id) => d.profile.id = id.to_string(),
+        None if crate::cmd::dcp_profiles::is_dcp_id(&d.profile.id) => d.profile.id = "lc.color".into(),
+        None => {}
     }
-    for (k, v) in &recipe.values {
+    let full = profile.is_some();
+    for (k, v) in recipe.values.iter().filter(|(k, _)| full || local_only(k)) {
         controls::set(d, k, *v);
     }
 }
@@ -300,15 +316,42 @@ mod tests {
 
     #[test]
     fn eterna_does_not_take_the_bleach_bypass_profile() {
-        let mut s = Session::new();
-        for (id, name) in
-            [("lut:a", "Fuji Eterna Bleach Bypass"), ("lut:b", "Fuji Eterna"), ("lut:c", "Classic Neg (približný)"), ("lut:d", "Fuji Classic Neg")]
-        {
-            s.lut_profiles.push(crate::cmd::lut_profiles::LutProfile { id: id.into(), name: name.into(), group: String::new(), file: String::new() });
-        }
-        assert_eq!(profile_for(&s, "Eterna").map(|p| p.1), Some("Fuji Eterna".into()));
-        assert_eq!(profile_for(&s, "Bleach Bypass").map(|p| p.1), Some("Fuji Eterna Bleach Bypass".into()));
-        assert_eq!(profile_for(&s, "Classic Neg").map(|p| p.1), Some("Fuji Classic Neg".into()));
-        assert!(profile_for(&s, "Velvia").is_none());
+        let list = || {
+            [("dcp:a", "Fuji Eterna Bleach Bypass"), ("dcp:b", "Fuji Eterna"), ("dcp:c", "Classic Neg (približný)"), ("dcp:d", "Fuji Classic Neg")]
+                .into_iter()
+                .map(|(i, n)| (i.to_string(), n.to_string()))
+        };
+        assert_eq!(best_named(list(), "Eterna").map(|p| p.1), Some("Fuji Eterna".into()));
+        assert_eq!(best_named(list(), "Bleach Bypass").map(|p| p.1), Some("Fuji Eterna Bleach Bypass".into()));
+        assert_eq!(best_named(list(), "Classic Neg").map(|p| p.1), Some("Fuji Classic Neg".into()));
+        assert!(best_named(list(), "Velvia").is_none());
+    }
+
+    #[test]
+    fn the_recipe_counts_once() {
+        let r = from_rows(rows(&[
+            ("Film simulation", "Classic Chrome"),
+            ("Highlight / Shadow", "+1 / +1"),
+            ("Grain", "Weak / Small"),
+            ("Clarity", "+2"),
+        ]));
+        let get = |d: &DevelopSettings, k: &str| controls::get(d, k).unwrap_or(0.0);
+        let plain = DevelopSettings::default();
+        // on the look fitted to the camera JPEG: tone is already in it, only grain and clarity go on
+        let mut fitted = plain.clone();
+        apply(&mut fitted, &r, None);
+        assert_eq!(get(&fitted, "light.highlights"), get(&plain, "light.highlights"));
+        assert!(get(&fitted, "grain.amount") > get(&plain, "grain.amount"));
+        assert!(get(&fitted, "effects.clarity") > get(&plain, "effects.clarity"));
+        // on the film simulation's camera profile, which replaces that look: all of it
+        let mut on_profile = plain.clone();
+        apply(&mut on_profile, &r, Some("dcp:fuji-classic-chrome"));
+        assert_eq!(on_profile.profile.id, "dcp:fuji-classic-chrome");
+        assert!(get(&on_profile, "light.highlights") > get(&plain, "light.highlights"));
+        // a photo on another simulation's camera profile goes back to the fitted look when this one has none
+        let mut other = plain.clone();
+        other.profile.id = "dcp:fuji-velvia".into();
+        apply(&mut other, &r, None);
+        assert_eq!(other.profile.id, "lc.color");
     }
 }

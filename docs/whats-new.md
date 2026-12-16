@@ -106,10 +106,11 @@
 ### Fork: raws start from the Fujifilm camera recipe
 - Info shows the recipe a Fujifilm photo was shot with (film simulation, dynamic range, white balance, grain, highlight and
   shadow tone, Color Chrome, FX Blue, sharpness, colour, clarity). Import starts each Fujifilm raw from it
-  (Settings ▸ Import ▸ Start Fujifilm raws from the camera recipe, off for now): the imported profile named after the
-  film simulation, exposure for DR200/DR400, tone, colour, clarity, grain and Color Chrome; Photo ▸ Color & Retouch ▸
-  Apply Camera Recipe does it for photos already in the library. The amounts per camera step are first estimates;
-  a RAF already starts from a look fitted to the camera JPEG inside it, so they are to be measured on RAW+JPEG pairs.
+  (Settings ▸ Import ▸ Start Fujifilm raws from the camera recipe, on by default): the imported profile named after the
+  film simulation's camera profile and the recipe's exposure for DR200/DR400, tone, colour, clarity, grain and Color
+  Chrome. Each part counts once: without such a camera profile the raw keeps the look fitted to the camera JPEG inside
+  it, which already holds the recipe, and only clarity and grain are added. Photo ▸ Color & Retouch ▸ Apply Camera
+  Recipe does it for photos already in the library. The amounts per camera step are first estimates.
 
 ### Fork: the camera JPEG of a RAW+JPEG pair, one point away
 - In this fork, pairing is on by default (Settings ▸ Import). In the grid a pair's badge reads RAW+JPEG instead of a
