@@ -230,23 +230,27 @@ pub(super) fn camera_preview_badge(ui: &egui::Ui, canvas: Rect, over: Rect) {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{text}: {tip}")));
 }
 
-/// A raw shown from its embedded JPEG (issue #10): an amber info button at the canvas' top centre
-/// (registered as `notice:previewOnly:loupe`); clicking it opens a popover that explains and offers
-/// Reload from Disk (`button:reloadPreviewOnly:loupe`). The panels say nothing more: the photo is
-/// where it shows.
+/// A raw shown from its embedded JPEG (issue #10): a pill at the canvas' top centre saying so (registered as
+/// `notice:previewOnly:loupe`): editing the camera's JPEG instead of the raw data always limits what an edit can do.
+/// Clicking it opens a popover that explains and offers Reload from Disk (`button:reloadPreviewOnly:loupe`). The
+/// panels say nothing more: the photo is where it shows.
 pub(super) fn preview_only_pill(app: &mut LightcraftApp, ui: &mut egui::Ui, canvas: Rect, id: PhotoId, reason: &str) {
     let t = Tokens::get(ui.ctx());
-    let r = Rect::from_center_size(pos2(canvas.center().x, canvas.top() + 25.0), vec2(26.0, 26.0));
+    let p = ui.painter_at(canvas);
+    let text = crate::i18n::tr_format!("Preview only — editing the camera's embedded JPEG ({})", crate::widgets::preview_only_variant(reason));
+    let g = p.layout_no_wrap(text, t.font(12.0), Color32::WHITE);
+    let size = vec2(g.size().x + 40.0, 26.0);
+    let r = Rect::from_min_size(pos2(canvas.center().x - size.x / 2.0, canvas.top() + 12.0), size);
     let resp = ui.interact(r, egui::Id::unique("preview-only-pill"), Sense::click());
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
-    let p = ui.painter_at(canvas);
-    p.circle_filled(r.center(), 13.0, Color32::from_black_alpha(if resp.hovered() || open { 220 } else { 185 }));
-    crate::icons::paint(&p, Rect::from_center_size(r.center(), vec2(16.0, 16.0)), crate::icons::Icon::Info, t.caution);
+    p.rect_filled(r, 13.0, Color32::from_black_alpha(if resp.hovered() || open { 220 } else { 185 }));
+    crate::icons::paint(&p, Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(15.0, 15.0)), crate::icons::Icon::Info, t.caution);
+    p.galley(pos2(r.left() + 29.0, r.center().y - g.size().y / 2.0), g, Color32::WHITE);
     register(ui, "notice:previewOnly:loupe", r);
     let title = crate::i18n::tr("Preview only");
     ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(open));
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, crate::i18n::tr("Preview only: editing the camera's embedded JPEG")));
-    let resp = if open { resp } else { resp.on_hover_text(title) };
+    let resp = if open { resp } else { resp.on_hover_text(crate::i18n::tr("Click for details")) };
     let mut reload = false;
     egui::Popup::menu(&resp).show(|ui| {
         ui.set_max_width(300.0);

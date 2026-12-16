@@ -121,10 +121,9 @@
   grain, so a raw shot with another recipe (or before you had it) looks as if shot with this one. Automation:
   `recipe.makeProfile`, `develop.applyRecipe`.
 
-### Fork: a preview-only raw says so with one button over the photo
-- A raw LightCraft can't decode yet shows an amber info button at the top of the loupe instead of a long pill, and
-  the Edit and Info panels no longer repeat the notice. Clicking the button opens the explanation, the decoder's
-  reason and Reload from Disk.
+### Fork: a preview-only raw says so once, over the photo
+- A raw LightCraft can't decode yet keeps its Preview only pill at the top of the loupe, and the Edit and Info panels
+  no longer repeat the notice. Clicking the pill opens the explanation, the decoder's reason and Reload from Disk.
 
 ### Fork: the camera JPEG of a RAW+JPEG pair, one point away
 - In this fork, pairing is on by default (Settings ▸ Import). In the grid a pair's badge reads RAW+JPEG instead of a
