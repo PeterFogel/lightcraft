@@ -16,6 +16,10 @@
 //!   sliders, a fixed amount per camera step ([`STEP`]); these amounts are first estimates, to be
 //!   fitted to RAW+JPEG pairs of the same scenes.
 //!
+//! A RAF's starting look is already fitted to the camera JPEG inside it (`camera_preview`), and that
+//! JPEG was made with the recipe: on top of it the amounts here can count the recipe twice, which
+//! is why import leaves this off until they are measured on RAW+JPEG pairs.
+//!
 //! White balance stays As Shot: the camera's recorded white already holds its shift. Sharpness and
 //! noise reduction are listed only: the camera's JPEG processing is not the raw pipeline's.
 
