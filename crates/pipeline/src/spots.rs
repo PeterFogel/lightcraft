@@ -425,7 +425,11 @@ pub fn rebuild_reach(r: f32) -> f32 {
 /// A Rebuild spot's hole over a `w × h` box at (`bx`, `by`): pixels within [`rebuild_reach`] of the
 /// stroke (`pts` and `r` in the same pixels).
 pub fn rebuild_hole(pts: &[(f32, f32)], r: f32, bx: usize, by: usize, w: usize, h: usize) -> Vec<bool> {
-    let reach = rebuild_reach(r);
+    hole_within(pts, rebuild_reach(r), bx, by, w, h)
+}
+
+/// Pixels of a `w × h` box at (`bx`, `by`) within `reach` of the stroke.
+fn hole_within(pts: &[(f32, f32)], reach: f32, bx: usize, by: usize, w: usize, h: usize) -> Vec<bool> {
     let mut hole = Vec::with_capacity(w * h);
     for y in 0..h {
         for x in 0..w {
@@ -466,7 +470,15 @@ fn rebuild_box(
     };
     let (gw, gh) = (guide.w as usize, guide.h as usize);
     let Rebuild { pts, r, bx, by, bw, bh } = *b;
-    let hole = rebuild_hole(pts, r, bx, by, bw, bh);
+    // how many output pixels one guide pixel spans: the model saw the picture at that scale, so it is
+    // compared with the photo blurred to it
+    let (a, c) = (to_out(rect[0], rect[1]), to_out(rect[2], rect[1]));
+    let span = (c.0 - a.0).hypot(c.1 - a.1) / gw as f32;
+    let scale = span.max(1.0);
+    // the hole as the model's: its floor of 2 guide pixels is less than 2 output pixels in a render
+    // smaller than the guide (a preview, a thumbnail), where 2 output pixels would reach past the
+    // ring the guide keeps
+    let hole = hole_within(pts, r + (r * 0.15).max(2.0 * span.clamp(0.0, 1.0)), bx, by, bw, bh);
     // the drawing, scene-linear, at every pixel of the box it covers
     let sample = |x: usize, y: usize| -> Option<[f32; 3]> {
         let (nx, ny) = to_norm((bx + x) as f32 + 0.5, (by + y) as f32 + 0.5);
@@ -495,10 +507,6 @@ fn rebuild_box(
     if hole.iter().zip(&drawn).any(|(h, d)| *h && d.is_none()) {
         return false;
     }
-    // how many output pixels one guide pixel spans: the model saw the picture at that scale, so it is
-    // compared with the photo blurred to it
-    let (a, c) = (to_out(rect[0], rect[1]), to_out(rect[2], rect[1]));
-    let scale = ((c.0 - a.0).hypot(c.1 - a.1) / gw as f32).max(1.0);
     let coarse = if scale > 1.5 { blur_outside(tgt, &hole, bw, bh, scale * 0.5) } else { tgt.to_vec() };
     // the correction: log ratio of the photo now to the drawing, on the ring, filled across the hole
     let mut fix = vec![0.0f32; 3 * bw * bh];
@@ -849,6 +857,28 @@ mod tests {
         let broken = Spot { guide: Some(lightcraft_develop::SpotGuide { data: "!!".into(), ..guide }), ..spot };
         apply(&mut img, &[broken], &frame, frame.px_per_long(w), HealMethod::Pinned);
         assert!(img.data.iter().all(|v| v.iter().all(|c| c.is_finite()) && v[1] > v[0] - 0.4), "Fill took over");
+    }
+
+    /// A small Rebuild spot in a render smaller than its drawing (a preview of a large photo) still
+    /// uses the drawing: the drawing keeps only a thin ring past its hole, measured in its own pixels.
+    #[test]
+    fn a_small_rebuild_spot_in_a_small_render_keeps_its_drawing() {
+        let (w, k) = (64usize, 4usize);
+        let tgt: Vec<[f32; 3]> = (0..w * w).map(|i| [0.2 + 0.01 * (i % 7) as f32; 3]).collect();
+        let (gw, r) = (w * k, 3.0f32);
+        // the hole the model saw (in its own pixels) and the 4-pixel ring it keeps
+        let reach = rebuild_reach(r * k as f32) + 4.0;
+        let c = gw as f32 / 2.0;
+        let keep: Vec<bool> = (0..gw * gw).map(|i| ((i % gw) as f32 + 0.5 - c).hypot((i / gw) as f32 + 0.5 - c) < reach).collect();
+        let guide = lightcraft_develop::SpotGuide::from_colors(gw, gw, &vec![[0.45; 3]; gw * gw], &keep, [0.0, 0.0, 1.0, 1.0]);
+        let mut src = tgt.clone();
+        let pts = [(w as f32 / 2.0, w as f32 / 2.0)];
+        let b = Rebuild { pts: &pts, r, bx: 0, by: 0, bw: w, bh: w };
+        let n = w as f64;
+        assert!(
+            rebuild_box(&mut src, &tgt, &b, &guide, &|x, y| (f64::from(x) / n, f64::from(y) / n), &|x, y| ((x * n) as f32, (y * n) as f32)),
+            "the drawing covers the hole at this scale"
+        );
     }
 
     /// Fill at half size matches the full-size fill box-downscaled (resolution independence).

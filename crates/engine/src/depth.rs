@@ -124,7 +124,7 @@ fn stored(s: &Session, id: PhotoId) -> Option<SegMask> {
     let lens = d.lens_blur.depth.clone().filter(|g| !g.data.is_empty());
     lens.or_else(|| {
         d.masks.iter().flat_map(|m| &m.components).find_map(|c| match &c.shape {
-            MaskShape::DepthRange { depth: Some(g), .. } if !g.data.is_empty() => Some(g.clone()),
+            MaskShape::DepthRange { depth: Some(g), .. } | MaskShape::Light { depth: Some(g), .. } if !g.data.is_empty() => Some(g.clone()),
             _ => None,
         })
     })

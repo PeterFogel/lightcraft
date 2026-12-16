@@ -34,23 +34,32 @@ fn is_light(m: &Mask) -> bool {
     m.name != AMBIENT && m.components.iter().any(|c| matches!(c.shape, MaskShape::Light { .. }))
 }
 
-/// Rebuild "Relight Ambient" from the photo's lights: every light's shape, inverted, intersected
-/// (what no light reaches). Without lights it goes. A photo without it is left alone.
+/// Rebuild "Relight Ambient" from the photo's lights: what no visible light reaches (each light's
+/// shape, inverted, intersected; a light kept to the subject leaves the subject out instead, so no
+/// unlit, undimmed halo is left around it). Without lights it goes; while every light is hidden
+/// it selects nothing but stays, with its dimming, for when they show again. A photo without it is
+/// left alone.
 pub(crate) fn sync_ambient(d: &mut DevelopSettings) {
     let Some(at) = d.masks.iter().position(|m| m.name == AMBIENT) else { return };
-    let lights: Vec<MaskShape> = d
-        .masks
-        .iter()
-        .filter(|m| is_light(m) && m.visible)
-        .flat_map(|m| m.components.iter())
-        .filter(|c| matches!(c.shape, MaskShape::Light { .. }))
-        .map(|c| c.shape.clone())
-        .collect();
-    if lights.is_empty() {
+    if !d.masks.iter().any(is_light) {
         d.masks.remove(at);
         return;
     }
-    let components: Vec<MaskComponent> = lights
+    let mut holes: Vec<MaskShape> = Vec::new();
+    for m in d.masks.iter().filter(|m| is_light(m) && m.visible) {
+        let on_subject = m.components.iter().any(|c| c.op == MaskOp::Intersect && matches!(c.shape, MaskShape::Subject));
+        let shapes: Vec<MaskShape> = if on_subject {
+            vec![MaskShape::Subject]
+        } else {
+            m.components.iter().filter(|c| matches!(c.shape, MaskShape::Light { .. })).map(|c| c.shape.clone()).collect()
+        };
+        for shape in shapes {
+            if !holes.contains(&shape) {
+                holes.push(shape);
+            }
+        }
+    }
+    let components: Vec<MaskComponent> = holes
         .into_iter()
         .enumerate()
         .map(|(i, shape)| MaskComponent { name: None, op: if i == 0 { MaskOp::Add } else { MaskOp::Intersect }, invert: true, shape })

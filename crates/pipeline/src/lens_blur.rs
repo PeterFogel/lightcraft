@@ -537,8 +537,9 @@ fn depth_coc(img: &Rgb32f, s: &DevelopSettings, frame: &Frame, mattes: Option<&M
         let keep = masks::evaluate_one(mask, view, w, h, img, &log_l, s.light.exposure as f32, mattes);
         scale(&mut sigma, &keep);
     }
+    // (the brushes live where Lens Blur's own brushes do, on the view, as without a depth map)
     let brush = |strokes: &[BrushStroke]| {
-        (!strokes.is_empty()).then(|| masks::shape_alpha(&MaskShape::Brush { strokes: strokes.to_vec() }, frame, w, h, img, &log_l, 0.0, mattes))
+        (!strokes.is_empty()).then(|| masks::shape_alpha(&MaskShape::Brush { strokes: strokes.to_vec() }, view, w, h, img, &log_l, 0.0, mattes))
     };
     if let Some(f) = brush(&b.focus_strokes) {
         scale(&mut sigma, &f);

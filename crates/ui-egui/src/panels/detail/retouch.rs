@@ -205,7 +205,14 @@ fn redraw_stale(app: &mut LightcraftApp, ui: &egui::Ui, d: &DevelopSettings) {
     if ui.data(|m| m.get_temp::<(Option<u64>, u64)>(key)) == Some(tried) {
         return;
     }
-    if let Err(e) = app.run("spot.rebuild", json!({"index": i})) {
+    // a state reached by Undo stays as it was (redrawing would make a new step and lose Redo);
+    // Redraw in the panel draws it again
+    if app.session.can_redo() {
+        ui.data_mut(|m| m.insert_temp(key, tried));
+        return;
+    }
+    // the drawing joins the edit that made it stale, so one Undo takes both back
+    if let Err(e) = app.run("spot.rebuild", json!({"index": i, "amend": true})) {
         ui.data_mut(|m| m.insert_temp(key, tried));
         app.toast(ui.ctx(), e);
     }

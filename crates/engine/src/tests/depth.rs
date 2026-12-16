@@ -67,6 +67,16 @@ fn lens_blur_by_depth_focuses_at_the_depth_clicked() {
     let b = s.develop_of(id).unwrap().lens_blur.clone();
     assert!(b.enabled && b.amount > 0.0 && b.depth.is_some(), "the blur is on, from the map");
     assert!(s.execute("lensBlur.useDepth", &json!({"point": "middle"})).is_err(), "a point is [x, y]");
+    // a quarter turn turns the map with the photo (near on the top edge → near on the right edge)
+    let depth_at = |s: &Session, x: f64, y: f64| {
+        let g = s.develop_of(id).unwrap().lens_blur.depth.clone().unwrap();
+        let side = g.side as usize;
+        let (cx, cy) = (((x * side as f64) as usize).min(side - 1), ((y * side as f64) as usize).min(side - 1));
+        SegMask::depth_of(g.logits().unwrap()[cy * side + cx])
+    };
+    assert!(depth_at(&s, 0.5, 0.05) < depth_at(&s, 0.5, 0.95), "near at the top before");
+    s.execute("photo.rotateRight", &json!({})).unwrap();
+    assert!(depth_at(&s, 0.95, 0.5) < depth_at(&s, 0.05, 0.5), "near on the right after a turn to the right");
     s.execute("lensBlur.noDepth", &json!({})).unwrap();
     assert!(s.develop_of(id).unwrap().lens_blur.depth.is_none());
 }
@@ -115,6 +125,13 @@ fn relight_lights_the_side_of_a_form_that_faces_it_and_follows_it() {
     let ambient = d.masks.iter().find(|m| m.name == "Relight Ambient").unwrap();
     let MaskShape::Light { at: a, .. } = &ambient.components[0].shape else { panic!("the ambient holds the light") };
     assert!(a.x > 0.6, "the ambient's hole moved with the light");
+
+    // hiding the light and showing it again keeps Dim the Rest
+    s.execute("mask.visible", &json!({"id": light, "visible": false})).unwrap();
+    s.execute("mask.visible", &json!({"id": light, "visible": true})).unwrap();
+    let d = s.develop_of(id).unwrap();
+    let ambient = d.masks.iter().find(|m| m.name == "Relight Ambient").expect("the ambient stays");
+    assert!(!ambient.components.is_empty() && ambient.adjust.exposure < 0.0, "with its hole and its dimming");
 
     // deleting the light takes the ambient with it
     s.execute("mask.delete", &json!({"id": light})).unwrap();

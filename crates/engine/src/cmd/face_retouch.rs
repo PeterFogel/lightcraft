@@ -95,8 +95,10 @@ fn retouch(s: &mut Session, p: &Value) -> Result<Value> {
     let (do_skin, do_eyes) = (bool_or(p, "skin", true), bool_or(p, "eyes", true));
     let id = s.active().ok_or_else(|| bad(C, "no active photo"))?;
     let detector = super::face_detect::detector(s).map_err(|e| e.into_error(C))?;
-    // the uncropped photo, so positions are the masks' own coordinates
-    let job = s.render_job(id, 1600, 1600, false, false).ok_or_else(|| bad(C, "no photo"))?;
+    // the photo as the masks' coordinates see it (uncropped, before lens corrections, Upright and
+    // Transform), so the masks land on the faces whatever those do
+    let (_, look) = s.segment_key(id).ok_or_else(|| bad(C, "no photo"))?;
+    let job = s.preview_job(id, 1600, 1600, false, &look).ok_or_else(|| bad(C, "no photo"))?;
     let img = job.run().rendered.map_err(|e| bad(C, e))?.image;
     let rgb: Vec<u8> = img.data.iter().flat_map(|px| [px[0], px[1], px[2]]).collect();
     let found = detector.detect(&rgb, img.width, img.height, &lightcraft_faces::yunet::Options::default()).map_err(|e| bad(C, e.to_string()))?;
@@ -119,12 +121,11 @@ fn retouch(s: &mut Session, p: &Value) -> Result<Value> {
     // skin colours: both cheeks and the bridge of the nose, the faces in turn, at most five in all
     let src = s.source_now(id, crate::media::SourceLevel::Thumb).map_err(|e| bad(C, e))?;
     let info = s.source_info(id);
-    let d = s.develop_of(id).unwrap_or_default();
     let req = lightcraft_pipeline::RenderRequest::fit(384, 384);
     let samples: Vec<[f64; 3]> = faces
         .iter()
         .flat_map(Face::skin_points)
-        .filter_map(|(x, y)| lightcraft_pipeline::color_range_sample(&src, &info, &d, &req, Point::new(x / iw, y / ih)))
+        .filter_map(|(x, y)| lightcraft_pipeline::color_range_sample(&src, &info, &look, &req, Point::new(x / iw, y / ih)))
         .take(MAX_SAMPLES)
         .collect();
     let (skin, eyes) = face_masks(&faces, iw, ih, samples);

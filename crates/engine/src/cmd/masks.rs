@@ -1096,11 +1096,13 @@ pub fn specs() -> Vec<CommandSpec> {
             "Redraw Spot",
             [],
             None,
-            "{index? (the selected spot)} — the object removal model draws what lies behind a Rebuild spot again (after earlier spots or the development changed); makes the spot a Rebuild spot",
+            "{index? (the selected spot), amend?: bool (fold the drawing into the step Undo would take back, e.g. the move that made it stale, so one Undo takes both back)} — the object removal model draws what lies behind a Rebuild spot again (after earlier spots or the development changed); makes the spot a Rebuild spot",
             has_active,
             |s, p| {
                 let c = "spot.rebuild";
                 let i = spot_index(s, p, c)?;
+                let amend = p.get("amend").and_then(Value::as_bool).unwrap_or(false);
+                let (before, label) = (s.commits(), s.undo_label().map(str::to_owned));
                 if spot_mode(s, i) != Some(SpotMode::Rebuild) {
                     spots_edit(s, c, "Rebuild", |spots| {
                         spots[i].mode = SpotMode::Rebuild;
@@ -1109,6 +1111,12 @@ pub fn specs() -> Vec<CommandSpec> {
                     })?;
                 }
                 redraw_guide(s, c, i)?;
+                if let (true, Some(label)) = (amend, label) {
+                    let n = usize::try_from(s.commits().wrapping_sub(before)).unwrap_or(0);
+                    if n > 0 {
+                        s.merge_undo(n + 1, &label);
+                    }
+                }
                 Ok(json!({"index": i}))
             }
         ),

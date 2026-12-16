@@ -253,15 +253,15 @@ fn solve(j: &[[f64; N_PARAM]; N_MEAS], r: &[f64; N_MEAS]) -> [f64; N_PARAM] {
     std::array::from_fn(|p| if a[p][p].abs() < 1e-12 { 0.0 } else { a[p][N_PARAM] / a[p][p] })
 }
 
-/// Keep the moves modest: a wheel within 30 of saturation, a mixer slider within ±40 (±15 for hue)
-/// of where it was.
+/// Keep the moves modest: a wheel moves at most 30 (of saturation) from where it was, a mixer
+/// slider within ±40 (±15 for hue) of where it was.
 fn limit(base: &[f64; N_PARAM], p: &mut [f64; N_PARAM]) {
     for i in 0..3 {
-        let (x, y) = (p[2 * i], p[2 * i + 1]);
-        let m = x.hypot(y);
+        let (dx, dy) = (p[2 * i] - base[2 * i], p[2 * i + 1] - base[2 * i + 1]);
+        let m = dx.hypot(dy);
         if m > 30.0 {
-            p[2 * i] = x * 30.0 / m;
-            p[2 * i + 1] = y * 30.0 / m;
+            p[2 * i] = base[2 * i] + dx * 30.0 / m;
+            p[2 * i + 1] = base[2 * i + 1] + dy * 30.0 / m;
         }
     }
     for i in 0..8 {
@@ -413,4 +413,25 @@ pub fn specs() -> Vec<CommandSpec> {
         has_selection,
         match_colors
     )]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A photo's own strong grading is kept: the limit bounds the move, not the wheel.
+    #[test]
+    fn the_limit_bounds_the_move_and_keeps_a_strong_wheel() {
+        let mut base = [0.0; N_PARAM];
+        base[0] = 60.0;
+        let mut p = base;
+        p[0] = 62.0;
+        p[1] = 3.0;
+        limit(&base, &mut p);
+        assert!(p[0].hypot(p[1]) > 55.0, "the wheel keeps its strength: {:?}", &p[..2]);
+        let mut far = base;
+        far[0] = 200.0;
+        limit(&base, &mut far);
+        assert!((far[0] - base[0]).abs() <= 30.0 + 1e-9, "a big move is cut to 30: {}", far[0]);
+    }
 }

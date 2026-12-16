@@ -868,6 +868,16 @@ impl Session {
         self.commits
     }
 
+    /// Whether there is a step to redo (the current state was reached by undoing).
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// The label of the step Undo would take back.
+    pub fn undo_label(&self) -> Option<&str> {
+        self.undo.last().map(|e| e.label.as_str())
+    }
+
     pub fn merge_undo(&mut self, n: usize, label: &str) {
         if n < 2 || n > self.undo.len() {
             return;
@@ -1245,6 +1255,13 @@ impl Session {
                     lightcraft_pipeline::mask_space::turn(m, t);
                 }
             }
+        }
+        // Lens Blur's depth map lives on the oriented photo too
+        if let (Some(t), Some(b)) = (turn, before.as_ref())
+            && settings.lens_blur.depth.is_some()
+            && settings.lens_blur.depth == b.lens_blur.depth
+        {
+            lightcraft_pipeline::mask_space::turn_seg(&mut settings.lens_blur.depth, t);
         }
         let settings = Arc::new(settings);
         let step = lightcraft_catalog::HistoryStep { label: label.into(), settings: settings.clone() };
