@@ -407,7 +407,7 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![cmd!(
         "develop.matchColors",
         "Match Colors to Active Photo",
-        ["Photo"],
+        ["Photo", "Color & Retouch"],
         None,
         "{ids?, from?: photo id (default: the active photo), amount?: 0..100 (default 100)} — the other selected photos (or `ids`) take the colours of `from`: the cast of its shadows, midtones and highlights and the saturation and hue of each of its colours, set as their own Color Grading wheels and colour mixer sliders (within 30 of wheel saturation, ±40 mixer saturation, ±15 mixer hue) (exposure, white balance, profile, crop and masks stay); colours one photo has and the other lacks are left alone; one undo step → {changed, from, matched: [{id, before, after}] (how far each photo's colours were from the reference's before and after, OKLab × 100), unread: ids whose pixels could not be read}",
         has_selection,

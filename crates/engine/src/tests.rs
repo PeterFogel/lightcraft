@@ -13,6 +13,7 @@ mod autosync_wb;
 mod batch_sidebar;
 mod bursts;
 mod color;
+mod color_contrast;
 mod constrain_crop;
 mod crop_angle;
 mod crop_aspect;

@@ -162,7 +162,7 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![cmd!(
         "face.retouch",
         "Retouch Faces",
-        ["Photo"],
+        ["Photo", "Color & Retouch"],
         None,
         "{amount?: 0..200 (default 100), skin?: bool (true), eyes?: bool (true)} — on every face of the active photo: a \"Face Skin\" mask (an ellipse per face narrowed to the skin's colours, eyes and mouth left out) with lower Texture (−30) and Clarity (−10), and a \"Face Eyes\" mask (an ellipse along each eye) with a little more Exposure (+0.15), Clarity (+10) and Saturation (+10); amount scales them; running it again replaces both masks; nothing is reshaped; one undo step; needs the YuNet face detector (`faces.models.download {id: \"yunet-2023mar\"}`) → {faces, masks: [{id, name}]}",
         has_active,
