@@ -124,6 +124,8 @@
 - A Fujifilm JPEG made from the raw after the shot (the camera's RAW conversion, which can keep the raw's file name)
   is never paired with it: the camera marks such a JPEG in its maker note, and it stays a photo of its own, beside the
   raw. Its Camera recipe card in Info says it was made from the raw.
+- Deleting a RAW+JPEG pair sends both files to Recently Deleted, so the camera JPEG no longer turns up on its own;
+  restoring either brings both back, stacked again. A JPEG kept as a separate photo is deleted on its own.
 
 ### A raw and its JPEG can show as one photo
 - A camera set to RAW+JPEG writes `DSC_0001.NEF` and `DSC_0001.JPG`, and the library showed every picture twice.

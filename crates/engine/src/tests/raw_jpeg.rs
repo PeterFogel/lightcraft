@@ -160,6 +160,30 @@ fn a_named_recipe_labels_its_photos_and_the_search_finds_them() {
 }
 
 #[test]
+fn deleting_a_pair_takes_its_jpeg_along_and_restoring_brings_both_back_stacked() {
+    let dir = shoot("delete-pair");
+    let mut s = Session::new().with_fs();
+    import(&mut s, &dir, json!({"pairRawJpeg": true}));
+    let raw = id_named(&s, &dir, "IMG_0001.DNG");
+    let jpg = id_named(&s, &dir, "img_0001.jpg");
+    s.execute("photo.delete", &json!({"ids": [raw.0]})).unwrap();
+    assert!(s.catalog.photo(jpg).unwrap().deleted, "the camera JPEG doesn't stay behind on its own");
+    assert!(!s.visible_cloned().contains(&jpg));
+    s.execute("photo.restore", &json!({"ids": [raw.0]})).unwrap();
+    assert!(!s.catalog.photo(raw).unwrap().deleted && !s.catalog.photo(jpg).unwrap().deleted);
+    assert_eq!(s.catalog.stack_of(raw).map(|st| st.photos.clone()), Some(vec![raw, jpg]), "stacked again");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(s.catalog.photo(jpg).unwrap().deleted, "one undo step takes the whole restore back");
+    // a JPEG kept apart from its raw is deleted on its own
+    s.execute("photo.restore", &json!({"ids": [raw.0]})).unwrap();
+    s.execute("library.select", &json!({"ids": [raw.0]})).unwrap();
+    s.execute("stack.ungroup", &json!({"ids": [raw.0]})).unwrap();
+    s.execute("photo.delete", &json!({"ids": [raw.0]})).unwrap();
+    assert!(!s.catalog.photo(jpg).unwrap().deleted);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_library_preference_is_the_imports_default() {
     let dir = shoot("pref");
     let mut s = Session::new().with_fs();

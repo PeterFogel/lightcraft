@@ -70,7 +70,12 @@ pub fn is_companion(p: &Photo) -> bool {
 /// Whether `p` may be one half of a pair at all: a raw or a companion, in the library (not only
 /// browsed in Local), not in Recently Deleted, not a virtual copy, and backed by a file.
 fn may_pair(p: &Photo) -> bool {
-    !p.deleted && !p.local && p.copy_of.is_none() && matches!(p.source, crate::Source::File { .. }) && (p.kind == MediaKind::Raw || is_companion(p))
+    !p.deleted && may_pair_when_restored(p)
+}
+
+/// [`may_pair`] whether or not the photo is in Recently Deleted.
+fn may_pair_when_restored(p: &Photo) -> bool {
+    !p.local && p.copy_of.is_none() && matches!(p.source, crate::Source::File { .. }) && (p.kind == MediaKind::Raw || is_companion(p))
 }
 
 /// The key two photos must share to pair: the photo's folder and its file name's stem (lower
@@ -79,6 +84,11 @@ fn pair_key(p: &Photo) -> Option<(String, String)> {
     if !may_pair(p) {
         return None;
     }
+    key_of(p)
+}
+
+/// [`pair_key`] without the checks.
+fn key_of(p: &Photo) -> Option<(String, String)> {
     let folder = folder_of(p)?;
     // the stored path's own file name: a copy is catalogued under its new name
     let (stem, _) = stem_and_extension(&p.file_name)?;
@@ -165,6 +175,20 @@ impl Catalog {
             (false, true) => Some(RawJpegPair { raw: *b, jpeg: *a }),
             _ => None,
         }
+    }
+
+    /// The other half of a RAW+JPEG pair that went to Recently Deleted with `photo` (also in
+    /// Recently Deleted): a raw or companion with the same folder and stem, and the only one.
+    /// Restoring the one brings the other back too.
+    pub fn deleted_raw_jpeg_partner(&self, photo: PhotoId) -> Option<PhotoId> {
+        let p = self.photos.get(&photo)?;
+        let key = |q: &Photo| if may_pair_when_restored(q) { key_of(q) } else { None };
+        let want = key(p)?;
+        let raw = p.kind == MediaKind::Raw;
+        let mut found =
+            self.photos.values().filter(|q| q.id != photo && q.deleted && (q.kind == MediaKind::Raw) != raw && key(q).as_ref() == Some(&want));
+        let one = found.next()?;
+        found.next().is_none().then_some(one.id)
     }
 
     /// After `photos` were re-probed (a raw now decodes, or only shows its preview): ops that put the

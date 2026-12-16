@@ -14,6 +14,32 @@ use super::{
 const MAX_SEED: u64 = 1 << 53;
 
 /// `seed` as an integer in `0..2^53`, or `default` when absent or null; anything else is an error.
+/// `photo.restore`: the targets back from Recently Deleted, each with the other half of its RAW+JPEG
+/// pair when that went too, and those pairs stacked again (fork), as one undo step.
+fn restore(s: &mut Session, p: &Value) -> Result<Value> {
+    let mut ids = s.targets(p)?;
+    let partners: Vec<PhotoId> = ids.iter().filter_map(|id| s.catalog.deleted_raw_jpeg_partner(*id)).collect();
+    for id in partners {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    let ops: Vec<Op> = ids.iter().map(|id| Op::SetDeleted { id: *id, deleted: false }).collect();
+    let n = ops.len();
+    if n == 0 {
+        return Ok(json!({"changed": 0}));
+    }
+    s.commit("Restore", Op::Batch { ops })?;
+    // (the pairs among the restored photos only exist once they are back; stacked in the same undo step)
+    let pairs = crate::import::taken_together(s, s.catalog.raw_jpeg_pairs(&ids));
+    let stack = s.catalog.raw_jpeg_stack_ops(&pairs);
+    if !stack.is_empty() {
+        s.commit("Restore", Op::Batch { ops: stack })?;
+        s.merge_undo(2, "Restore");
+    }
+    Ok(json!({"changed": n}))
+}
+
 fn seed_param(p: &Value, cmd: &str, default: u64) -> Result<u64> {
     match p.get("seed") {
         None | Some(Value::Null) => Ok(default),
@@ -800,19 +826,40 @@ pub fn specs() -> Vec<CommandSpec> {
             }
         ),
         // ---- delete / restore
-        cmd!("photo.delete", "Delete Photo", ["Photo"], Some("Delete"), "{ids?} — moves to Recently Deleted", has_selection, |s, p| {
-            let before = s.visible_cloned();
-            let targets = s.targets(p)?;
-            // an open drag ends first, as its own undo step (the selection moves on)
-            s.end_interaction()?;
-            let n = mark_deleted(s, &targets, "Delete")?;
-            select_after_deletion(s, &before);
-            Ok(json!({"changed": n}))
-        }),
-        cmd!("photo.restore", "Restore", ["Photo"], None, "{ids?}", has_selection, |s, p| for_targets(s, p, "Restore", |id| Some(Op::SetDeleted {
-            id,
-            deleted: false
-        }))),
+        cmd!(
+            "photo.delete",
+            "Delete Photo",
+            ["Photo"],
+            Some("Delete"),
+            "{ids?} — moves to Recently Deleted; a RAW+JPEG pair stack goes as a whole (fork), so its JPEG doesn't stay behind on its own",
+            has_selection,
+            |s, p| {
+                let before = s.visible_cloned();
+                let mut targets = s.targets(p)?;
+                // fork: the camera JPEG of a RAW+JPEG pair goes with its raw (and the raw with its JPEG)
+                let partners: Vec<PhotoId> =
+                    targets.iter().filter_map(|id| s.catalog.raw_jpeg_pair_stack(*id)).flat_map(|pair| [pair.raw, pair.jpeg]).collect();
+                for id in partners {
+                    if !targets.contains(&id) {
+                        targets.push(id);
+                    }
+                }
+                // an open drag ends first, as its own undo step (the selection moves on)
+                s.end_interaction()?;
+                let n = mark_deleted(s, &targets, "Delete")?;
+                select_after_deletion(s, &before);
+                Ok(json!({"changed": n}))
+            }
+        ),
+        cmd!(
+            "photo.restore",
+            "Restore",
+            ["Photo"],
+            None,
+            "{ids?} — a raw or camera JPEG that went to Recently Deleted with the other half of its RAW+JPEG pair comes back with it, stacked again (fork)",
+            has_selection,
+            restore
+        ),
         cmd!(
             "library.emptyRecentlyDeleted",
             "Empty Recently Deleted",
