@@ -42,6 +42,8 @@ pub struct Recipe {
     pub film: Option<&'static str>,
     /// Develop controls and the values the recipe gives them.
     pub values: Vec<(&'static str, f64)>,
+    /// The camera that took the photo (maker and model), which a camera profile must be made for.
+    pub camera: String,
 }
 
 /// The recipe in a photo's file (`None`: no file, not a Fujifilm file, or no recipe in it).
@@ -52,7 +54,9 @@ pub fn read(s: &Session, id: PhotoId) -> Option<Recipe> {
         return None;
     }
     let r = lightcraft_meta::read_recipe_file(std::path::Path::new(path)).ok().flatten()?;
-    Some(from_rows(r.rows.into_iter().map(|row| (row.label, row.value)).collect()))
+    let mut recipe = from_rows(r.rows.into_iter().map(|row| (row.label, row.value)).collect());
+    recipe.camera = p.meta.camera.clone();
+    Some(recipe)
 }
 
 /// The settings a recipe's rows give.
@@ -125,7 +129,7 @@ pub fn from_rows(rows: Vec<(String, String)>) -> Recipe {
         values.push(("mixer.blue.lum", -6.0 * blue));
         values.push(("mixer.aqua.lum", -3.0 * blue));
     }
-    Recipe { rows, film, values }
+    Recipe { rows, film, values, camera: String::new() }
 }
 
 /// "+1", "−1.5" (the camera's minus sign), "0" → the number; anything else → `None`.
@@ -165,8 +169,18 @@ fn squash(s: &str) -> String {
 /// simulation's name ("Fuji Eterna" for Eterna, not "Fuji Eterna Bleach Bypass"). Only camera
 /// profiles: they replace the raw's colour model, so the film simulation is rendered once. A LUT
 /// profile goes on top of the look fitted to the camera JPEG, which already holds the simulation.
-pub fn profile_for(s: &Session, film: &str) -> Option<(String, String)> {
-    best_named(s.dcp_profiles.iter().map(|p| (p.id.clone(), p.name.clone())), film)
+/// Only profiles made for `camera` (the photo's maker and model): an X-T4 profile carries the X-T4's
+/// matrices, so an X-T30 photo does not take it.
+pub fn profile_for(s: &Session, film: &str, camera: &str) -> Option<(String, String)> {
+    let profiles = s.dcp_profiles.iter().filter(|p| same_camera(&p.camera_model, camera));
+    best_named(profiles.map(|p| (p.id.clone(), p.name.clone())), film)
+}
+
+/// Whether a profile's camera model and a photo's camera name the same camera, with or without the
+/// maker ("Fujifilm X-T30" and "X-T30", not "X-T30 II"). A photo that names no camera takes any.
+fn same_camera(profile: &str, photo: &str) -> bool {
+    let (a, b) = (squash(profile), squash(photo));
+    b.is_empty() || a == b || (!a.is_empty() && (a.ends_with(&b) || b.ends_with(&a)))
 }
 
 /// Of `(id, name)` profiles, the one for `film` (see [`profile_for`]).
@@ -215,7 +229,7 @@ pub fn apply_to(s: &mut Session, ids: &[PhotoId]) -> Result<(usize, Vec<String>)
             continue;
         }
         let Some(recipe) = read(s, *id) else { continue };
-        let profile = recipe.film.and_then(|f| profile_for(s, f));
+        let profile = recipe.film.and_then(|f| profile_for(s, f, &recipe.camera));
         if let (Some(f), None) = (recipe.film, &profile)
             && !missing.iter().any(|m| m == f)
         {
@@ -234,7 +248,7 @@ pub fn apply_to(s: &mut Session, ids: &[PhotoId]) -> Result<(usize, Vec<String>)
 }
 
 fn recipe_json(s: &Session, r: &Recipe) -> Value {
-    let profile = r.film.and_then(|f| profile_for(s, f)).map(|(id, name)| json!({"id": id, "name": name}));
+    let profile = r.film.and_then(|f| profile_for(s, f, &r.camera)).map(|(id, name)| json!({"id": id, "name": name}));
     json!({
         "rows": r.rows.iter().map(|(l, v)| json!({"label": l, "value": v})).collect::<Vec<_>>(),
         "filmSimulation": r.film,
@@ -312,6 +326,14 @@ mod tests {
         assert_eq!(from_rows(rows(&[("Film simulation", "Bleach Bypass")])).film, Some("Bleach Bypass"));
         assert_eq!(from_rows(rows(&[("Film simulation", "Pro Neg. Std")])).film, Some("Pro Neg Std"));
         assert_eq!(from_rows(rows(&[("Film simulation", "Acros, Red filter")])).film, Some("Acros"));
+    }
+
+    #[test]
+    fn a_profile_for_another_camera_model_is_not_taken() {
+        assert!(same_camera("Fujifilm X-T30", "FUJIFILM X-T30"));
+        assert!(same_camera("Fujifilm X-T30", "X-T30"));
+        assert!(!same_camera("Fujifilm X-T30 II", "FUJIFILM X-T30"));
+        assert!(!same_camera("Fujifilm X-T4", "FUJIFILM X-T30"));
     }
 
     #[test]
