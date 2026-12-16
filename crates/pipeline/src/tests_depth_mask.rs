@@ -191,6 +191,32 @@ fn lens_blur_by_depth_blurs_the_background_less_focused_farther_away() {
     assert!(half_way > 1.3 * near, "the far half keeps more detail focused half way: {half_way} vs {near}");
 }
 
+#[test]
+fn lens_blur_by_depth_does_not_blur_twice_what_is_already_soft() {
+    // a background the photo already shows out of focus gets only the blur it lacks: it ends up
+    // about as soft as a sharp one blurred, not softer
+    const W: usize = 600;
+    const H: usize = 400;
+    let noise = |x: usize, y: usize| ((x * 7919 + y * 104_729) ^ (x * y * 31)).wrapping_mul(2_654_435_761) >> 13 & 1 == 0;
+    // patches with sharp edges, as a photo has
+    let sharp = Rgb32f::from_fn(W, H, |x, y| if noise(x / 8, y / 8) { [0.6; 3] } else { [0.05; 3] });
+    let soft = lightcraft_raster::blur::gaussian(&sharp, 3.0);
+    let req = RenderRequest::fit(W, H);
+    let mut s = DevelopSettings::default();
+    s.lens_blur.enabled = true;
+    s.lens_blur.amount = 50.0;
+    s.lens_blur.focal_distance = 0.0;
+    s.lens_blur.focal_range = 0.0;
+    s.lens_blur.depth = Some(far_on_top());
+    // the far top half of each photo (the near bottom half sharp in both)
+    let far = |top: &Rgb32f| {
+        let src = Arc::new(Rgb32f::from_fn(W, H, |x, y| if y < H / 2 { top.get(x, y) } else { sharp.get(x, y) }));
+        detail(&render(&src, &SourceInfo::default(), &s, &req).image, 0.05, 0.4)
+    };
+    let (from_sharp, from_soft) = (far(&sharp), far(&soft));
+    assert!(from_soft > 0.85 * from_sharp, "already soft, it is not blurred twice: {from_soft} vs {from_sharp}");
+}
+
 /// A pale sky and, in the middle, a near subject patterned with dark spots and pale patches as light
 /// as the sky (only their colour tells them from it), with a depth map that says so.
 fn spotted_subject() -> (Rgb32f, SegMask) {
