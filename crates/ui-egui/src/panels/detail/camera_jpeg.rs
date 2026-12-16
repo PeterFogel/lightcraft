@@ -115,6 +115,8 @@ enum Choice {
     SwapMain,
     /// Take the pair apart: the JPEG becomes a photo of its own.
     Separate,
+    /// The raw and the JPEG side by side in Compare.
+    SideBySide,
 }
 
 /// The chevron's menu: which file is the main photo (the current one ticked), and separating the JPEG.
@@ -131,6 +133,11 @@ fn menu(chev: &egui::Response, other_is_raw: bool) -> Option<Choice> {
             }
         }
         ui.separator();
+        let item = ui.button(crate::i18n::tr("Compare RAW and JPEG Side by Side"));
+        register(ui, "cameraJpegMenu:compare", item.rect);
+        if item.clicked() {
+            chosen = Some(Choice::SideBySide);
+        }
         let item = ui.button(crate::i18n::tr("Keep the JPEG as a separate photo"));
         register(ui, "cameraJpegMenu:separate", item.rect);
         if item.clicked() {
@@ -146,6 +153,13 @@ fn run_choice(app: &mut LightcraftApp, id: PhotoId, other: PhotoId, choice: Choi
         // the other file goes on top and becomes the photo on screen
         Choice::SwapMain => app.run("stack.setTop", json!({"id": other.0})).and_then(|_| app.run("library.select", json!({"ids": [other.0]}))),
         Choice::Separate => app.run("stack.ungroup", json!({"ids": [id.0]})),
+        // the photo on screen as the select, the other file as the candidate
+        // (both selected first: the other file is hidden in the collapsed stack, so Compare can't find it in the view)
+        Choice::SideBySide => app
+            .run("library.select", json!({"ids": [id.0, other.0], "active": id.0}))
+            .and_then(|_| app.run("view.compare", json!({})))
+            // the photo on screen stays the active one (the edit panel keeps showing it)
+            .and_then(|_| app.run("compare.set", json!({"id": id.0, "side": "select"}))),
     };
     if let Err(e) = result {
         log::warn!("RAW+JPEG menu: {e}");

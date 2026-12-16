@@ -123,7 +123,10 @@
   separate photo.
 - A Fujifilm JPEG made from the raw after the shot (the camera's RAW conversion, which can keep the raw's file name)
   is never paired with it: the camera marks such a JPEG in its maker note, and it stays a photo of its own, beside the
-  raw. Its Camera recipe card in Info says it was made from the raw.
+  raw. Its Camera recipe card in Info says it was made from the raw, with a button to the raw it came from (the
+  library's raw from the same camera and moment).
+- The tag's chevron menu has Compare RAW and JPEG Side by Side: Compare with the raw as the select and the camera
+  JPEG as the candidate.
 - Deleting a RAW+JPEG pair sends both files to Recently Deleted, so the camera JPEG no longer turns up on its own;
   restoring either brings both back, stacked again. A JPEG kept as a separate photo is deleted on its own.
 - A raw you haven't edited exports from the JPEG the camera wrote with it (Export ▸ Use the camera JPEG for unedited

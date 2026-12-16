@@ -321,8 +321,23 @@ fn name_recipe(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"recipes": recipe_names(s), "labelled": labelled}))
 }
 
-fn recipe_json(s: &Session, r: &Recipe) -> Value {
+/// The raw a JPEG made from a raw after the shot came from: the library's raw from the same camera
+/// taken at the same moment (the camera keeps the raw's capture time in the JPEG), when there is
+/// exactly one.
+fn source_raw(s: &Session, id: PhotoId) -> Option<PhotoId> {
+    let p = s.catalog.photo(id)?;
+    let captured = p.captured.as_deref()?;
+    let mut found = s
+        .catalog
+        .photos()
+        .filter(|r| r.kind == MediaKind::Raw && !r.deleted && !r.local && r.meta.camera == p.meta.camera && r.captured.as_deref() == Some(captured));
+    let one = found.next()?;
+    found.next().is_none().then_some(one.id)
+}
+
+fn recipe_json(s: &Session, id: PhotoId, r: &Recipe) -> Value {
     json!({
+        "sourceRaw": if r.redeveloped { source_raw(s, id).map(|p| p.0) } else { None },
         "name": named(s, r),
         "rows": r.rows.iter().map(|(l, v)| json!({"label": l, "value": v})).collect::<Vec<_>>(),
         "filmSimulation": r.film,
@@ -338,14 +353,14 @@ pub fn specs() -> Vec<CommandSpec> {
             "Camera Recipe",
             [],
             None,
-            "{id?} (default: the active photo) → {rows: [{label, value}] as the camera names them (film simulation, dynamic range, white balance and shift, highlight/shadow, colour, Color Chrome, FX Blue, grain, sharpness, noise reduction, clarity), filmSimulation, name: the library's name for this recipe (recipe.name) | null, redeveloped: a JPEG the camera made from the raw after the shot, values: {control: value} the recipe gives the sliders} | null when the file holds no Fujifilm recipe",
+            "{id?} (default: the active photo) → {rows: [{label, value}] as the camera names them (film simulation, dynamic range, white balance and shift, highlight/shadow, colour, Color Chrome, FX Blue, grain, sharpness, noise reduction, clarity), filmSimulation, name: the library's name for this recipe (recipe.name) | null, redeveloped: a JPEG the camera made from the raw after the shot, sourceRaw: that raw's photo id when the library has it | null, values: {control: value} the recipe gives the sliders} | null when the file holds no Fujifilm recipe",
             has_active,
             |s, p| {
                 let id = match p.get("id").and_then(Value::as_u64) {
                     Some(id) => PhotoId(id),
                     None => s.active().ok_or_else(|| bad("photo.fujiRecipe", "no photo"))?,
                 };
-                Ok(read(s, id).map_or(Value::Null, |r| recipe_json(s, &r)))
+                Ok(read(s, id).map_or(Value::Null, |r| recipe_json(s, id, &r)))
             }
         ),
         cmd!(

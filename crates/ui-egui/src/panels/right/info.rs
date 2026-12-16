@@ -314,6 +314,11 @@ fn recipe_card(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         }
         if recipe["redeveloped"].as_bool() == Some(true) {
             ui.label(dim(crate::i18n::tr("Made from the raw after the shot, not taken with it")));
+            if let Some(raw) = recipe["sourceRaw"].as_u64()
+                && text_button(ui, "info:sourceRaw", "Show the Raw It Was Made From", false).clicked()
+            {
+                let _ = app.run("library.select", json!({"ids": [raw]}));
+            }
         }
         ui.add_space(4.0);
         // label at the left, value at the right edge: a long pair ("Color Chrome FX Blue", "Classic Chrome") stays inside
