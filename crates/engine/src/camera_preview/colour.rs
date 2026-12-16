@@ -169,6 +169,23 @@ pub(super) fn starting_colour_tags_with_correction(
     dng_colour(&raw.color, &white, &t, look.as_ref())
 }
 
+/// DNG colour tags (matrices, hue/saturation table, tone curve) that render raw `raw`'s camera with
+/// `profile`'s pooled colour and tone in place of a look fitted to the photo's own JPEG: what a
+/// camera profile (`.dcp`) made from many photos of one camera recipe holds. `None` when the
+/// camera or the white balance can't give tags.
+pub(crate) fn pooled_profile_tags(raw: &RawImage, profile: &crate::camera_profiles::CameraProfile) -> Option<ColorData> {
+    let xy = lightcraft_raw::color::as_shot_white_xy(raw);
+    let t = lightcraft_raw::color::camera_transform(raw, xy);
+    let look = CameraLook {
+        matrix: profile.matrix().mul(&t.matrix.inverse()?),
+        tone: profile.tone.or_else(lightcraft_pipeline::tone::default_raw_camera_tone)?,
+        hue_sat: profile.hue_sat.clone(),
+    };
+    let scale = crate::files::WbScaleOf::new(raw.format, &raw.color, raw.wb_multipliers, &raw.metadata);
+    let white = scale.dng_white(&raw.color, xy);
+    dng_colour(&raw.color, &white, &t, Some(&look))
+}
+
 /// Give a raw about to be written as a DNG of its own (Export as DNG, Convert / Copy as DNG) the colour it opens
 /// with, when the file has no colour matrices (issue #1745: a Z 9 NEF's DNG had no `ColorMatrix1`, and other raw
 /// converters refused it). The lens corrections stay in the DNG; only the fit sees the raw without them, as when

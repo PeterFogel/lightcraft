@@ -135,7 +135,7 @@ pub(super) fn import_tab(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens)
     hint(
         ui,
         t,
-        "A raw starts from the look fitted to its camera JPEG, which already holds the film simulation, tone and colour of the recipe; the recipe's clarity and grain are added. Photo › Color & Retouch › Match Camera JPEG does the same for photos already in the library.",
+        "A raw starts from the look fitted to its camera JPEG, which already holds the film simulation, tone and colour of the recipe; the recipe's clarity and grain are added. Photo › Match Camera JPEG does the same for photos already in the library.",
     );
     heading(ui, t, "XMP sidecars");
     let mut xmp = app.session.xmp;

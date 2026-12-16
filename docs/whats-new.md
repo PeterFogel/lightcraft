@@ -107,13 +107,19 @@
 - Info shows the recipe a Fujifilm photo was shot with (film simulation, dynamic range, white balance, grain, highlight and
   shadow tone, Color Chrome, FX Blue, sharpness, colour, clarity). A raw starts from the look fitted to the camera JPEG
   inside it, which already holds the film simulation, tone and colour, so each part counts once; import adds the recipe's
-  clarity and grain (Settings ▸ Import ▸ Start Fujifilm raws from the camera recipe, on by default), and Photo ▸ Color &
-  Retouch ▸ Match Camera JPEG takes a raw back to that look. Measured on X-T30 raws, the fitted look is closer to the
+  clarity and grain (Settings ▸ Import ▸ Start Fujifilm raws from the camera recipe, on by default), and Photo ▸ Match
+  Camera JPEG takes a raw back to that look. Measured on X-T30 raws, the fitted look is closer to the
   camera JPEG than a Classic Chrome camera profile, and closer still than that profile with the recipe as sliders.
 - Recipes can have names: Info ▸ Camera recipe ▸ Name This Recipe… names the recipe of the photo (film simulation and the
   settings that change its look; the white balance shift is left out). Every Fujifilm photo shot with it shows the
   name in Info, and the search finds them by the name, by `recipe:` or by `film:` ("recipe:portra",
   "film:classic chrome").
+- A named recipe can have a camera profile of its own: Info ▸ Camera recipe ▸ Make Profile from N Photos learns the
+  recipe's colour and tone from the camera JPEG inside the library's raws shot with it (at least 3, up to 40 spread over
+  their dates; read in the background, with a row in the activity stack) and adds it to the profiles as "Recipe
+  <name>". Info ▸ Camera recipe ▸ Apply Recipe… then gives any selected raw that profile and the recipe's clarity and
+  grain, so a raw shot with another recipe (or before you had it) looks as if shot with this one. Automation:
+  `recipe.makeProfile`, `develop.applyRecipe`.
 
 ### Fork: the camera JPEG of a RAW+JPEG pair, one point away
 - In this fork, pairing is on by default (Settings ▸ Import). In the grid a pair's badge reads RAW+JPEG instead of a

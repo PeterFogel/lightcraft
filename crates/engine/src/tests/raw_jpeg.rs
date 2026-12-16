@@ -160,6 +160,76 @@ fn a_named_recipe_labels_its_photos_and_the_search_finds_them() {
 }
 
 #[test]
+fn a_recipe_profile_goes_on_any_raw_and_stays_with_the_recipe_when_renamed() {
+    use crate::cmd::recipe_profile;
+    let dir = temp_dir("recipe-profile");
+    for n in 1..=3u8 {
+        write_raw_n(&dir.join(format!("DSCF000{n}.DNG")), n);
+    }
+    write_raw_n(&dir.join("DSCF0009.DNG"), 9);
+    let mut s = Session::new().with_fs();
+    s.open_library(dir.join("lib"), false).unwrap();
+    import(&mut s, &dir, json!({}));
+    let rows = json!([{"label": "Film simulation", "value": "Classic Chrome"}, {"label": "Clarity", "value": "+2"}]);
+    s.execute("recipe.name", &json!({"name": "Portra", "rows": rows})).unwrap();
+    // two of the photos were shot with it (as import labels them from the camera's notes)
+    let shot: Vec<PhotoId> = ["DSCF0001.DNG", "DSCF0002.DNG"].iter().map(|n| id_named(&s, &dir, n)).collect();
+    let label = |s: &mut Session, ids: &[PhotoId]| {
+        let ops = ids
+            .iter()
+            .map(|id| {
+                let mut meta = s.catalog.photo(*id).unwrap().meta.clone();
+                meta.recipe = "Classic Chrome · Portra".into();
+                lightcraft_catalog::Op::SetMeta { id: *id, meta: Box::new(meta) }
+            })
+            .collect();
+        s.commit("label", lightcraft_catalog::Op::Batch { ops }).unwrap();
+    };
+    label(&mut s, &shot);
+    let other = id_named(&s, &dir, "DSCF0009.DNG");
+    // too few photos: refused, nothing made
+    let e = s.execute("recipe.makeProfile", &json!({"name": "portra"})).unwrap_err().to_string();
+    assert!(e.contains("at least"), "{e}");
+    let third = id_named(&s, &dir, "DSCF0003.DNG");
+    label(&mut s, &[third]);
+    assert_eq!(recipe_profile::plan(&s, "portra").unwrap().files.len(), 3);
+    // these raws hold no camera JPEG to learn from: said so, not a profile made of nothing
+    assert!(s.execute("recipe.makeProfile", &json!({"name": "Portra"})).is_err());
+    assert!(s.dcp_profiles.is_empty());
+    // no profile yet: applying the recipe says so
+    assert!(s.execute("develop.applyRecipe", &json!({"name": "Portra", "ids": [other.0]})).is_err());
+    let dcp = |name: &str| lightcraft_raw::dcp::DcpProfile {
+        name: name.into(),
+        camera_model: "Test".into(),
+        color: lightcraft_raw::ColorData {
+            illuminant: [21, 0],
+            color_matrix: [Some(lightcraft_raw::Mat3([[3.24, -1.54, -0.5], [-0.97, 1.88, 0.04], [0.06, -0.2, 1.06]])), None],
+            ..Default::default()
+        },
+    };
+    let fitted = |name: &str| recipe_profile::Fitted { name: "Portra".into(), photos: 3, dcp: lightcraft_raw::dcp::write_dcp(&dcp(name)).unwrap() };
+    let made = recipe_profile::install(&mut s, fitted("Recipe Portra")).unwrap();
+    let profile = made["profile"].as_str().unwrap().to_string();
+    let before = s.develop_of(other).unwrap();
+    let r = s.execute("develop.applyRecipe", &json!({"name": "Portra", "ids": [other.0]})).unwrap();
+    assert_eq!(r["changed"], 1);
+    let after = s.develop_of(other).unwrap();
+    assert_eq!(after.profile.id, profile, "a raw shot without the recipe takes its profile");
+    assert!(after.effects.clarity > before.effects.clarity, "and the clarity a fit can't learn");
+    assert_eq!(after.wb, before.wb, "white balance stays");
+    // made again: the old profile stays while a photo uses it
+    let again = recipe_profile::install(&mut s, fitted("Recipe Portra 2")).unwrap();
+    assert_ne!(again["profile"], made["profile"]);
+    assert!(s.dcp_profiles.iter().any(|d| d.id == profile));
+    // renaming the recipe keeps its profile
+    s.execute("recipe.name", &json!({"name": "Portra 400", "rows": rows})).unwrap();
+    let names = s.execute("recipe.names", &json!({})).unwrap();
+    assert_eq!(names[0]["name"], "Portra 400");
+    assert_eq!(names[0]["profile"], again["profile"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn deleting_a_pair_takes_its_jpeg_along_and_restoring_brings_both_back_stacked() {
     let dir = shoot("delete-pair");
     let mut s = Session::new().with_fs();

@@ -41,6 +41,7 @@ pub mod motion;
 pub mod panels;
 pub mod pick;
 pub mod recheck;
+pub mod recipe_profile;
 pub mod region;
 pub mod reload;
 pub mod render;

@@ -160,7 +160,7 @@ pub fn import_files(s: &mut Session, paths: &[String]) -> Result<(Vec<Value>, Ve
     Ok((imported, failed))
 }
 
-fn delete(s: &mut Session, p: &Value) -> Result<Value> {
+pub(crate) fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     const C: &str = "profile.deleteCamera";
     let id = str_param(p, "id").ok_or_else(|| bad(C, "missing id"))?.to_string();
     let Some(i) = s.dcp_profiles.iter().position(|x| x.id == id) else {

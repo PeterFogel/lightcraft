@@ -165,7 +165,7 @@ fn film_name(v: &str) -> Option<&'static str> {
 
 /// Controls a global fit to the camera JPEG can't learn (local contrast, grain): the only part of
 /// a recipe applied over the fitted look, which already holds the rest.
-fn local_only(control: &str) -> bool {
+pub(crate) fn local_only(control: &str) -> bool {
     control.starts_with("grain.") || control == "effects.clarity"
 }
 
@@ -212,6 +212,9 @@ pub struct NamedRecipe {
     pub film: String,
     /// The slider values the recipe gives ([`Recipe::values`]), which tell recipes apart.
     pub values: std::collections::BTreeMap<String, f64>,
+    /// The camera profile made from the library's photos shot with it (`recipe.makeProfile`), its id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 impl NamedRecipe {
@@ -220,6 +223,7 @@ impl NamedRecipe {
             name: name.trim().to_string(),
             film: r.film.unwrap_or_default().to_string(),
             values: r.values.iter().map(|(k, v)| ((*k).to_string(), *v)).collect(),
+            profile: None,
         }
     }
 
@@ -309,8 +313,9 @@ fn name_recipe(s: &mut Session, p: &Value) -> Result<Value> {
         if recipe.film.is_none() {
             return Err(bad(ID, "the recipe names no film simulation"));
         }
-        let named = NamedRecipe::of(name, &recipe);
-        // one name per recipe: naming a recipe again renames it
+        let mut named = NamedRecipe::of(name, &recipe);
+        // one name per recipe: naming a recipe again renames it, and its profile goes with it
+        named.profile = list.iter().find(|n| n.matches(&recipe)).and_then(|n| n.profile.clone());
         list.retain(|n| !same(n) && !n.matches(&recipe));
         list.push(named);
     }
@@ -339,6 +344,8 @@ fn recipe_json(s: &Session, id: PhotoId, r: &Recipe) -> Value {
     json!({
         "sourceRaw": if r.redeveloped { source_raw(s, id).map(|p| p.0) } else { None },
         "name": named(s, r),
+        "recipeProfile": named(s, r).and_then(|n| s.import_defaults.fuji_recipes.iter().find(|x| x.name == n)?.profile.clone()),
+        "recipeRaws": named(s, r).map(|n| super::recipe_profile::photo_count(s, n)),
         "rows": r.rows.iter().map(|(l, v)| json!({"label": l, "value": v})).collect::<Vec<_>>(),
         "filmSimulation": r.film,
         "redeveloped": r.redeveloped,
@@ -353,7 +360,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Camera Recipe",
             [],
             None,
-            "{id?} (default: the active photo) → {rows: [{label, value}] as the camera names them (film simulation, dynamic range, white balance and shift, highlight/shadow, colour, Color Chrome, FX Blue, grain, sharpness, noise reduction, clarity), filmSimulation, name: the library's name for this recipe (recipe.name) | null, redeveloped: a JPEG the camera made from the raw after the shot, sourceRaw: that raw's photo id when the library has it | null, values: {control: value} the recipe gives the sliders} | null when the file holds no Fujifilm recipe",
+            "{id?} (default: the active photo) → {rows: [{label, value}] as the camera names them (film simulation, dynamic range, white balance and shift, highlight/shadow, colour, Color Chrome, FX Blue, grain, sharpness, noise reduction, clarity), filmSimulation, name: the library's name for this recipe (recipe.name) | null, recipeProfile: the camera profile made of it (recipe.makeProfile) | null, recipeRaws: the library's raws shot with it, at hand (what recipe.makeProfile reads) | null, redeveloped: a JPEG the camera made from the raw after the shot, sourceRaw: that raw's photo id when the library has it | null, values: {control: value} the recipe gives the sliders} | null when the file holds no Fujifilm recipe",
             has_active,
             |s, p| {
                 let id = match p.get("id").and_then(Value::as_u64) {
@@ -396,7 +403,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(
             "develop.applyFujiRecipe",
             "Match Camera JPEG",
-            ["Photo", "Color & Retouch"],
+            ["Photo"],
             None,
             "{ids?} (default: the selection) — each Fujifilm raw goes back to the look fitted to its camera JPEG (the default profile; it already holds the film simulation, tone and colour of the camera recipe) and gets the recipe's clarity and grain, which the fit can't learn; white balance stays As Shot; one undo step. Settings ▸ Import ▸ Start raws from the camera recipe does it on import → {changed}",
             has_selection,

@@ -293,7 +293,8 @@ fn camera_card(ui: &mut egui::Ui, p: &lightcraft_catalog::Photo) {
 fn recipe_card(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     // (keyed by the photo's recipe label too: naming a recipe relabels its photos, and their cards read it again)
     let label = app.session.catalog.photo(id).map(|p| p.meta.recipe.clone()).unwrap_or_default();
-    let key = egui::Id::unique(("fuji-recipe", id.0, label));
+    // (and by the library's camera profiles: making a recipe's profile shows on the card)
+    let key = egui::Id::unique(("fuji-recipe", id.0, label, app.session.dcp_profiles.len()));
     let recipe: serde_json::Value = match ui.ctx().data(|d| d.get_temp::<serde_json::Value>(key)) {
         Some(v) => v,
         None => {
@@ -334,12 +335,70 @@ fn recipe_card(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         if recipe["name"].is_null() {
             name_recipe(app, ui, id, key);
         }
+        if let Some(name) = recipe["name"].as_str() {
+            recipe_profile_row(app, ui, name, &recipe);
+        }
         let is_raw = app.session.catalog.photo(id).is_some_and(|p| p.kind == lightcraft_catalog::MediaKind::Raw);
         if is_raw && text_button(ui, "info:applyRecipe", "Match Camera JPEG", false).clicked() {
             let _ = app.run("develop.applyFujiRecipe", json!({"ids": [id.0]}));
         }
+        if is_raw {
+            apply_recipe_menu(app, ui);
+        }
     });
     register(ui, "info:recipe", r.response.rect);
+}
+
+/// A named recipe's profile: made from the library's raws shot with it (`recipe.makeProfile`, in the
+/// background), or why it can't be yet.
+fn recipe_profile_row(app: &mut LightcraftApp, ui: &mut egui::Ui, name: &str, recipe: &serde_json::Value) {
+    let t = Tokens::get(ui.ctx());
+    let raws = recipe["recipeRaws"].as_u64().unwrap_or_default();
+    let has_profile = recipe["recipeProfile"].is_string();
+    if raws < lightcraft_engine::cmd::recipe_profile::MIN_PHOTOS as u64 {
+        let text = crate::i18n::tr_format!("{n} raws shot with this recipe: shoot at least 3 to make its profile", n = raws);
+        ui.label(egui::RichText::new(text).size(12.0).color(t.text_label));
+        return;
+    }
+    if app.tasks.is_running(crate::recipe_profile::LABEL) {
+        ui.label(egui::RichText::new(crate::i18n::tr("Making the profile…")).size(12.0).color(t.text_label));
+        return;
+    }
+    let n = raws.min(lightcraft_engine::cmd::recipe_profile::MAX_PHOTOS as u64);
+    let label = if has_profile {
+        crate::i18n::tr_format!("Make Profile Again from {n} Photos", n = n)
+    } else {
+        crate::i18n::tr_format!("Make Profile from {n} Photos", n = n)
+    };
+    if text_button(ui, "info:makeRecipeProfile", &label, false).clicked()
+        && let Err(e) = app.run("recipe.makeProfile", json!({"name": name}))
+    {
+        app.toast_error(ui.ctx(), e);
+    }
+}
+
+/// "Apply Recipe…": the recipes the library has profiles of, given to the selected raws (`develop.applyRecipe`).
+fn apply_recipe_menu(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+    let names: Vec<String> = app.session.import_defaults.fuji_recipes.iter().filter(|r| r.profile.is_some()).map(|r| r.name.clone()).collect();
+    if names.is_empty() {
+        return;
+    }
+    let button = text_button(ui, "info:applyRecipeProfile", "Apply Recipe…", false);
+    let mut chosen = None;
+    egui::Popup::menu(&button).show(|ui| {
+        for name in &names {
+            let item = ui.button(name.as_str());
+            register(ui, format!("applyRecipeMenu:{name}"), item.rect);
+            if item.clicked() {
+                chosen = Some(name.clone());
+            }
+        }
+    });
+    if let Some(name) = chosen
+        && let Err(e) = app.run("develop.applyRecipe", json!({"name": name}))
+    {
+        app.toast_error(ui.ctx(), e);
+    }
 }
 
 /// "Name This Recipe…", then a field for the name: Return saves it (`recipe.name`), Esc leaves it.

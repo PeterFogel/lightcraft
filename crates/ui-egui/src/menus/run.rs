@@ -246,6 +246,10 @@ pub fn run_ui_command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Re
         // the files are read in the background (a raw's decode takes a second or more)
         return crate::reload::command(app, p);
     }
+    if id == "recipe.makeProfile" {
+        // the photos shot with the recipe are read in the background (a second or more each)
+        return crate::recipe_profile::command(app, p);
+    }
     if id == "library.findSimilar" {
         // the photos are read in the background (the first search reads the whole library)
         return Some(crate::find_similar::command(app, p));
