@@ -8,12 +8,6 @@ pub(super) fn info(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         camera_card(ui, &p);
         recipe_card(app, ui, id);
         ui.add_space(6.0);
-        if let Some(why) = &p.preview_only {
-            if crate::widgets::preview_only_notice(ui, "info", why) {
-                crate::panels::edit::reload_preview_only(app, ui.ctx(), id);
-            }
-            ui.add_space(6.0);
-        }
         if let Some(name) = &p.copy_name {
             let of = p
                 .copy_of

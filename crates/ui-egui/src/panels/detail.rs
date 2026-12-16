@@ -394,8 +394,8 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         let over = if over.is_positive() { over } else { canvas };
         status_pill(ui, app, &photo, [canvas, over], nav, failed);
     }
-    if !fullscreen {
-        photo.preview_only.as_deref().inspect(|why| preview_only_pill(ui, canvas, why));
+    if !fullscreen && let Some(why) = photo.preview_only.as_deref() {
+        preview_only_pill(app, ui, canvas, id, why);
     }
     loupe_context_menu(app, &resp, id);
 }

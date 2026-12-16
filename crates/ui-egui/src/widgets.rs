@@ -236,37 +236,6 @@ pub fn preview_only_explanation(reason: &str) -> String {
     )
 }
 
-/// A panel notice for a raw shown from its embedded preview (Edit, Info): an amber info icon,
-/// "Preview only", the explanation and a Reload from Disk button (`button:reloadPreviewOnly:{key}`:
-/// for a file a newer version can decode that was offline when its library opened). Registered as
-/// `notice:previewOnly:{key}`. `true` when the button was clicked.
-pub fn preview_only_notice(ui: &mut Ui, key: &str, reason: &str) -> bool {
-    let mut reload = false;
-    let t = Tokens::get(ui.ctx());
-    let r = egui::Frame::NONE
-        .fill(t.canvas)
-        .stroke(Stroke::new(1.0, t.caution.gamma_multiply(0.45)))
-        .corner_radius(6.0)
-        .inner_margin(egui::Margin { left: 10, right: 10, top: 8, bottom: 9 })
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let (ir, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                paint(ui.painter(), ir, Icon::Info, t.caution);
-                ui.label(egui::RichText::new(crate::i18n::tr("Preview only")).font(t.semibold(12.5)).color(t.text));
-            });
-            ui.add_space(2.0);
-            ui.label(egui::RichText::new(preview_only_explanation(reason)).size(11.5).color(t.text_label));
-            ui.add_space(6.0);
-            reload = text_button(ui, &format!("reloadPreviewOnly:{key}"), "Reload from Disk", false).clicked();
-        })
-        .response;
-    let r = r.on_hover_text(crate::i18n::tr_format!("Decoder: {reason}", reason = reason));
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, crate::i18n::tr("Preview only: editing the camera's embedded JPEG")));
-    register(ui, format!("notice:previewOnly:{key}"), r.rect);
-    reload
-}
-
 // ------------------------------------------------------------------ colour helpers
 
 pub fn hex(s: &str) -> Color32 {

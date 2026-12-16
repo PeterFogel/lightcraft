@@ -2357,22 +2357,22 @@ fn preview_only_raw_shows_badge_and_notices() {
     };
     let badges = ids(&mut h, "badge:previewOnly:");
     assert_eq!(badges, vec![format!("badge:previewOnly:{}", po.0)], "only the preview-only photo has the badge");
-    // the loupe and the Edit panel
+    // the loupe: one info button over the photo; the panels say nothing more
     h.request("engine.execute", json!({"command": "library.select", "params": {"ids": [po.0]}}), t);
     h.request("ui.set", json!({"view": "detail"}), t);
-    h.app.ui.right = crate::state::RightPanel::Edit;
+    for panel in [crate::state::RightPanel::Edit, crate::state::RightPanel::Info] {
+        h.app.ui.right = panel;
+        h.settle(SETTLE);
+        assert_eq!(ids(&mut h, "notice:previewOnly:"), vec!["notice:previewOnly:loupe".to_string()]);
+    }
+    // its popover explains, with a Reload from Disk button (issue #662)
+    assert!(ids(&mut h, "button:reloadPreviewOnly:").is_empty(), "closed until asked");
+    let r = h.request("ui.clickWidget", json!({"id": "notice:previewOnly:loupe"}), t);
+    assert_eq!(r["ok"], true, "{r}");
     h.settle(SETTLE);
-    let n = ids(&mut h, "notice:previewOnly:");
-    assert!(n.contains(&"notice:previewOnly:loupe".to_string()) && n.contains(&"notice:previewOnly:edit".to_string()), "{n:?}");
-    // with a Reload from Disk button (issue #662)
-    assert_eq!(ids(&mut h, "button:reloadPreviewOnly:"), vec!["button:reloadPreviewOnly:edit".to_string()]);
-    // Info
-    h.app.ui.right = crate::state::RightPanel::Info;
-    h.settle(SETTLE);
-    assert!(ids(&mut h, "notice:previewOnly:").contains(&"notice:previewOnly:info".to_string()));
-    assert_eq!(ids(&mut h, "button:reloadPreviewOnly:"), vec!["button:reloadPreviewOnly:info".to_string()]);
+    assert_eq!(ids(&mut h, "button:reloadPreviewOnly:"), vec!["button:reloadPreviewOnly:loupe".to_string()]);
     // …which re-reads the file and says what came of it (a demo photo has none to re-read)
-    let r = h.request("ui.clickWidget", json!({"id": "button:reloadPreviewOnly:info"}), t);
+    let r = h.request("ui.clickWidget", json!({"id": "button:reloadPreviewOnly:loupe"}), t);
     assert_eq!(r["ok"], true, "{r}");
     // Read the timed toast before settling advances the simulated clock past its expiry.
     assert_eq!(h.app.ui.toast.clone().map(|x| x.0).as_deref(), Some("This raw variant still can't be decoded"));
