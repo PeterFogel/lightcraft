@@ -30,6 +30,7 @@ pub mod geocode;
 pub mod keywords;
 pub mod lens_refresh;
 pub mod library;
+mod looks;
 pub mod lut_profiles;
 pub mod manage;
 pub mod mask_effect_files;
@@ -159,6 +160,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(face_retouch::specs());
         v.extend(color_contrast::specs());
         v.extend(relight::specs());
+        v.extend(looks::specs());
         v.extend(depth::specs());
         v.extend(rebuild::specs());
         v.extend(match_colors::specs());

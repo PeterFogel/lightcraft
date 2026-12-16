@@ -44,6 +44,7 @@ mod libops;
 mod library;
 mod lightroom_folder;
 mod lightroom_history;
+mod looks;
 mod mask_effects;
 mod mask_geometry;
 mod match_colors;
