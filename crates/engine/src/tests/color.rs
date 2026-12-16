@@ -607,3 +607,32 @@ fn zero_amount_preset_keeps_as_shot_mode_and_settings() {
     assert_eq!(after, before);
     assert_eq!(after.wb.mode, WbMode::AsShot);
 }
+
+/// Color Cast Auto on a selection: each photo takes back its own cast (a warm one gets a bluer temperature than a
+/// neutral one), in one undo step.
+#[test]
+fn cast_auto_measures_each_selected_photo() {
+    use crate::media::SourceLevel;
+    let mut s = demo();
+    let ids: Vec<lightcraft_catalog::PhotoId> = s.visible_cloned().into_iter().take(2).collect();
+    for (id, warm) in ids.iter().zip([0.0f32, 0.25]) {
+        let mut img = lightcraft_raster::Rgb32f::new(48, 32);
+        for (i, px) in img.data.iter_mut().enumerate() {
+            let v = 0.05 + 0.5 * (i % 48) as f32 / 48.0;
+            *px = [v * (1.0 + warm), v, v * (1.0 - warm)];
+        }
+        let img = std::sync::Arc::new(img);
+        let info = lightcraft_pipeline::SourceInfo { raw: false, ..Default::default() };
+        s.media.insert_with_info(*id, SourceLevel::Thumb, img.clone(), info.clone());
+        s.media.insert_with_info(*id, SourceLevel::Preview, img, info);
+    }
+    let all: Vec<u64> = ids.iter().map(|i| i.0).collect();
+    s.execute("library.select", &json!({"ids": all, "active": ids[0].0})).unwrap();
+    let r = s.execute("develop.castAuto", &json!({})).unwrap();
+    assert_eq!(r["photos"], 2, "{r}");
+    let cast = |s: &Session, i: usize| s.develop_of(ids[i]).unwrap().cast;
+    let (neutral, warm) = (cast(&s, 0), cast(&s, 1));
+    assert!(warm.midtones.temp < neutral.midtones.temp - 10.0, "the warm photo cools more: {warm:?} vs {neutral:?}");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(cast(&s, 0).is_default() && cast(&s, 1).is_default(), "one undo takes both back");
+}

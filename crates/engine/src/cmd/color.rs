@@ -14,7 +14,7 @@ use lightcraft_develop::{DevelopSettings, MAX_POINT_COLORS, MIXER_BANDS, PointCo
 use lightcraft_geom::Point;
 use serde_json::{Value, json};
 
-use super::{CommandSpec, bad, cmd, f64_req, has_active};
+use super::{CommandSpec, bad, cmd, f64_req, has_active, has_selection};
 use crate::media::SourceLevel;
 use crate::{Result, Session};
 
@@ -169,38 +169,77 @@ fn targeted(s: &mut Session, p: &Value) -> Result<Value> {
 /// lamps still looks lamp-lit rather than grey.
 pub const CAST_AUTO_STRENGTH: f64 = 0.85;
 
-/// Color Cast Auto: measure the cast of the shadows, midtones and highlights of the active photo as it renders
-/// without Color Cast's own shifts (its warm/cool and skin protection stay), and set each range's Temp and Tint
-/// to take it back.
+/// Color Cast Auto: measure the cast of the shadows, midtones and highlights of each target photo (the selection,
+/// or `ids`) as it renders without Color Cast's own shifts (its warm/cool and skin protection stay), and set each
+/// range's Temp and Tint to take it back — every photo from its own measure, in one undo step. Photos that can't be
+/// read now, and black and white ones, are left out and counted.
 fn cast_auto(s: &mut Session, p: &Value) -> Result<Value> {
     let c = "develop.castAuto";
     let strength = p.get("strength").and_then(Value::as_f64).unwrap_or(CAST_AUTO_STRENGTH);
     if !strength.is_finite() || !(0.0..=1.0).contains(&strength) {
         return Err(bad(c, "strength must be between 0 and 1"));
     }
-    let id = s.active().ok_or_else(|| bad(c, "no active photo"))?;
-    let src = s.source_now(id, SourceLevel::Thumb).map_err(|e| bad(c, e))?;
-    let info = s.source_info(id);
-    let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
-    if lightcraft_pipeline::colorops::is_bw_settings(&d) {
-        return Err(bad(c, "a black and white photo has no colour cast to remove"));
+    let ids = s.targets(p)?;
+    if let Some(id) = ids.iter().find(|id| s.catalog.photo(**id).is_none()) {
+        return Err(bad(c, format!("no such photo: {}", id.0)));
     }
-    let mut probe = d.clone();
-    probe.cast.shadows = Default::default();
-    probe.cast.midtones = Default::default();
-    probe.cast.highlights = Default::default();
-    probe.set_section_enabled("cast", true);
-    let req = lightcraft_pipeline::RenderRequest::fit(PROBE_EDGE, PROBE_EDGE);
-    let img = lightcraft_pipeline::render(&src, &info, &probe, &req).image;
-    let measured = lightcraft_pipeline::cast::measure_cast(&img);
-    let [sh, mid, hi] = lightcraft_pipeline::cast::auto_shifts(&measured, strength as f32);
-    d.cast.shadows = sh;
-    d.cast.midtones = mid;
-    d.cast.highlights = hi;
-    d.set_section_enabled("cast", true);
-    s.set_develop(id, d, "Color Cast Auto")?;
     let range = |x: lightcraft_develop::CastShift| json!({"temp": x.temp, "tint": x.tint});
-    Ok(json!({"shadows": range(sh), "midtones": range(mid), "highlights": range(hi)}))
+    let mut first: Option<Value> = None;
+    let mut ops = Vec::new();
+    let (mut skipped_bw, mut failed) = (0usize, None);
+    let mut unreadable = 0usize;
+    for id in &ids {
+        let id = *id;
+        let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
+        if lightcraft_pipeline::colorops::is_bw_settings(&d) {
+            skipped_bw += 1;
+            continue;
+        }
+        let src = match s.source_now(id, SourceLevel::Thumb) {
+            Ok(src) => src,
+            Err(e) => {
+                unreadable += 1;
+                failed.get_or_insert(e);
+                continue;
+            }
+        };
+        let info = s.source_info(id);
+        let mut probe = d.clone();
+        probe.cast.shadows = Default::default();
+        probe.cast.midtones = Default::default();
+        probe.cast.highlights = Default::default();
+        probe.set_section_enabled("cast", true);
+        let req = lightcraft_pipeline::RenderRequest::fit(PROBE_EDGE, PROBE_EDGE);
+        let img = lightcraft_pipeline::render(&src, &info, &probe, &req).image;
+        let measured = lightcraft_pipeline::cast::measure_cast(&img);
+        let [sh, mid, hi] = lightcraft_pipeline::cast::auto_shifts(&measured, strength as f32);
+        d.cast.shadows = sh;
+        d.cast.midtones = mid;
+        d.cast.highlights = hi;
+        d.set_section_enabled("cast", true);
+        if first.is_none() {
+            first = Some(json!({"shadows": range(sh), "midtones": range(mid), "highlights": range(hi)}));
+        }
+        if let Some(op) = s.develop_op(id, d, "Color Cast Auto") {
+            ops.push(op);
+        }
+    }
+    let Some(mut out) = first else {
+        return Err(match failed {
+            Some(e) => bad(c, e),
+            None => bad(c, "a black and white photo has no colour cast to remove"),
+        });
+    };
+    let done = ops.len();
+    if !ops.is_empty() {
+        s.commit("Color Cast Auto", lightcraft_catalog::Op::Batch { ops })?;
+    }
+    if let Value::Object(m) = &mut out {
+        m.insert("photos".into(), json!(done));
+        m.insert("skippedBlackAndWhite".into(), json!(skipped_bw));
+        m.insert("unreadable".into(), json!(unreadable));
+    }
+    Ok(out)
 }
 
 fn index(p: &Value, c: &str) -> Result<usize> {
@@ -246,8 +285,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Remove Color Cast",
             ["Photo"],
             None,
-            "{strength?: 0..1 (default 0.85)} — measures the cast of the shadows, midtones and highlights of the active photo and sets Color Cast's Temp and Tint of each to take it back; returns the values",
-            has_active,
+            "{strength?: 0..1 (default 0.85), ids?: photo ids (default: the selection)} — measures the cast of the shadows, midtones and highlights of each photo and sets Color Cast's Temp and Tint of each range to take it back (each photo from its own measure, one undo step); returns the first photo's values, `photos` changed, `skippedBlackAndWhite` and `unreadable`",
+            has_selection,
             cast_auto
         ),
         cmd!("pointColor.delete", "Delete Point Color Sample", [], None, "{index}", has_active, |s, p| {
