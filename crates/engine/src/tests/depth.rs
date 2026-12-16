@@ -70,3 +70,34 @@ fn lens_blur_by_depth_focuses_at_the_depth_clicked() {
     s.execute("lensBlur.noDepth", &json!({})).unwrap();
     assert!(s.develop_of(id).unwrap().lens_blur.depth.is_none());
 }
+
+#[test]
+fn relight_by_depth_lifts_the_near_part_and_darkens_the_far_part_gradually() {
+    let mut s = Session::with_demo();
+    s.segmenter.dir = Some(std::env::temp_dir().join(format!("lc-no-depth-relight-{}", std::process::id())).join("sam3"));
+    let id = s.active().unwrap();
+    let grey = std::sync::Arc::new(lightcraft_raster::Rgb32f::from_fn(32, 32, |_, _| [0.18, 0.18, 0.18]));
+    for l in [crate::media::SourceLevel::Thumb, crate::media::SourceLevel::Preview, crate::media::SourceLevel::Full] {
+        s.media.insert_with_info(id, l, grey.clone(), lightcraft_pipeline::SourceInfo::default());
+    }
+    assert!(s.execute("develop.relight", &json!({})).is_err(), "without a depth map or the model it is refused");
+
+    // nearest at the top, farthest at the bottom
+    let map = SegMask::from_depth(8, &(0..64).map(|i| (i / 8) as f32 / 7.0).collect::<Vec<_>>());
+    s.execute("mask.add", &json!({"kind": "depthRange", "depth": map})).unwrap();
+    let rows = |s: &mut Session| {
+        let img = s.render_now(id, 32, 32).unwrap().image;
+        let row = |y: usize| img.data[y * 32..(y + 1) * 32].iter().map(|p| f64::from(p[1])).sum::<f64>() / 32.0;
+        (row(1), row(16), row(30))
+    };
+    let (top, mid, bottom) = rows(&mut s);
+    s.execute("develop.relight", &json!({"near": 0.5, "far": -0.5, "depth": 0.5})).unwrap();
+    let (top2, mid2, bottom2) = rows(&mut s);
+    assert!(top2 > top + 3.0, "near lighter: {top} → {top2}");
+    assert!(bottom2 < bottom - 3.0, "far darker: {bottom} → {bottom2}");
+    assert!((mid2 - mid).abs() < (top2 - top).min(bottom - bottom2), "the middle changes less: {mid} → {mid2}");
+
+    s.execute("develop.relight", &json!({"near": 0.3, "far": 0.0})).unwrap();
+    let names: Vec<String> = s.develop_of(id).unwrap().masks.iter().map(|m| m.name.clone()).filter(|n| n.starts_with("Relight")).collect();
+    assert_eq!(names, ["Relight Near"], "running it again replaces its masks; one with nothing to do is left out");
+}

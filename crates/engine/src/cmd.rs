@@ -47,6 +47,7 @@ pub mod previews;
 mod print;
 mod query;
 pub mod recheck;
+mod relight;
 pub mod reload;
 pub mod similar;
 mod slideshow;
@@ -156,6 +157,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(develop::specs());
         v.extend(face_retouch::specs());
         v.extend(color_contrast::specs());
+        v.extend(relight::specs());
         v.extend(depth::specs());
         v.extend(match_colors::specs());
         v.extend(match_edited::specs());
