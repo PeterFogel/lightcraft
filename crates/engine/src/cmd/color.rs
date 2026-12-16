@@ -169,32 +169,30 @@ fn targeted(s: &mut Session, p: &Value) -> Result<Value> {
 /// lamps still looks lamp-lit rather than grey.
 pub const CAST_AUTO_STRENGTH: f64 = 0.85;
 
-/// Color Cast Auto: measure the cast of the shadows, midtones and highlights of each target photo (the selection,
-/// or `ids`) as it renders without Color Cast's own shifts (its warm/cool and skin protection stay), and set each
-/// range's Temp and Tint to take it back — every photo from its own measure, in one undo step. Photos that can't be
-/// read now, and black and white ones, are left out and counted.
+/// `strength` of `develop.castAuto` (0..1).
+pub fn cast_auto_strength(p: &Value) -> Result<f32> {
+    match p.get("strength") {
+        None | Some(Value::Null) => Ok(CAST_AUTO_STRENGTH as f32),
+        Some(v) => v
+            .as_f64()
+            .filter(|x| (0.0..=1.0).contains(x))
+            .map(|x| x as f32)
+            .ok_or_else(|| bad("develop.castAuto", "strength must be a number between 0 and 1")),
+    }
+}
+
+/// Color Cast Auto on every selected photo, each from its own cast ([`lightcraft_pipeline::cast::auto_cast`]), as
+/// one undo step. Black and white photos and photos that can't be read are left out.
 fn cast_auto(s: &mut Session, p: &Value) -> Result<Value> {
     let c = "develop.castAuto";
-    let strength = p.get("strength").and_then(Value::as_f64).unwrap_or(CAST_AUTO_STRENGTH);
-    if !strength.is_finite() || !(0.0..=1.0).contains(&strength) {
-        return Err(bad(c, "strength must be between 0 and 1"));
-    }
+    let strength = cast_auto_strength(p)?;
     let ids = s.targets(p)?;
     if let Some(id) = ids.iter().find(|id| s.catalog.photo(**id).is_none()) {
         return Err(bad(c, format!("no such photo: {}", id.0)));
     }
-    let range = |x: lightcraft_develop::CastShift| json!({"temp": x.temp, "tint": x.tint});
-    let mut first: Option<Value> = None;
-    let mut ops = Vec::new();
-    let (mut skipped_bw, mut failed) = (0usize, None);
-    let mut unreadable = 0usize;
-    for id in &ids {
-        let id = *id;
-        let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
-        if lightcraft_pipeline::colorops::is_bw_settings(&d) {
-            skipped_bw += 1;
-            continue;
-        }
+    let (mut first, mut failed, mut ops) = (None, None, Vec::new());
+    let (mut skipped_bw, mut unreadable) = (0usize, 0usize);
+    for id in ids {
         let src = match s.source_now(id, SourceLevel::Thumb) {
             Ok(src) => src,
             Err(e) => {
@@ -203,32 +201,20 @@ fn cast_auto(s: &mut Session, p: &Value) -> Result<Value> {
                 continue;
             }
         };
-        let info = s.source_info(id);
-        let mut probe = d.clone();
-        probe.cast.shadows = Default::default();
-        probe.cast.midtones = Default::default();
-        probe.cast.highlights = Default::default();
-        probe.set_section_enabled("cast", true);
-        let req = lightcraft_pipeline::RenderRequest::fit(PROBE_EDGE, PROBE_EDGE);
-        let img = lightcraft_pipeline::render(&src, &info, &probe, &req).image;
-        let measured = lightcraft_pipeline::cast::measure_cast(&img);
-        let [sh, mid, hi] = lightcraft_pipeline::cast::auto_shifts(&measured, strength as f32);
-        d.cast.shadows = sh;
-        d.cast.midtones = mid;
-        d.cast.highlights = hi;
-        d.set_section_enabled("cast", true);
-        if first.is_none() {
-            first = Some(json!({"shadows": range(sh), "midtones": range(mid), "highlights": range(hi)}));
-        }
-        if let Some(op) = s.develop_op(id, d, "Color Cast Auto") {
-            ops.push(op);
-        }
+        let (info, d) = (s.source_info(id), s.develop_of(id).unwrap_or_default());
+        let Some(d) = lightcraft_pipeline::cast::auto_cast(&src, &info, &d, strength) else {
+            skipped_bw += 1;
+            failed.get_or_insert("a black and white photo has no color cast to remove".into());
+            continue;
+        };
+        let range = |x: lightcraft_develop::CastShift| json!({"temp": x.temp, "tint": x.tint});
+        first.get_or_insert_with(
+            || json!({"shadows": range(d.cast.shadows), "midtones": range(d.cast.midtones), "highlights": range(d.cast.highlights)}),
+        );
+        ops.extend(s.develop_op(id, d, "Color Cast Auto"));
     }
     let Some(mut out) = first else {
-        return Err(match failed {
-            Some(e) => bad(c, e),
-            None => bad(c, "a black and white photo has no colour cast to remove"),
-        });
+        return Err(bad(c, failed.unwrap_or_else(|| "no photo to work on".into())));
     };
     let done = ops.len();
     if !ops.is_empty() {
@@ -285,7 +271,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Remove Color Cast",
             ["Photo"],
             None,
-            "{strength?: 0..1 (default 0.85), ids?: photo ids (default: the selection)} — measures the cast of the shadows, midtones and highlights of each photo and sets Color Cast's Temp and Tint of each range to take it back (each photo from its own measure, one undo step); returns the first photo's values, `photos` changed, `skippedBlackAndWhite` and `unreadable`",
+            "{ids?, strength?: 0..1 (default 0.85)} — on every selected photo, measures the cast the light leaves on the shadows, midtones and highlights and sets Color Cast's Temp and Tint of each to take it back (each photo from its own measure, one undo step); returns the first photo's values, `photos` changed, `skippedBlackAndWhite` and `unreadable`",
             has_selection,
             cast_auto
         ),

@@ -283,16 +283,53 @@ pub fn measure_cast(img: &Rgba8) -> [([f32; 2], f32); 3] {
     })
 }
 
+/// The OkLab hue (degrees) of warm light on grey. Daylight, shade and lamps all lie close to the line through this
+/// hue and its opposite.
+pub const LIGHT_HUE: f32 = 65.0;
+/// Of a measured cast off that line (the green of grass, the pink of skin, rarely a fluorescent tube), and of one
+/// on its blue side (as often sky as shade), the share Auto takes for the light's.
+pub const OFF_LIGHT: f32 = 0.2;
+pub const BLUE_LIGHT: f32 = 0.5;
+
 /// The Temp/Tint values (−100..100) of each tonal range that take back `strength` (0..1) of the cast
-/// [`measure_cast`] found; ranges the photo barely has near-neutral colours in keep a weaker shift, and a range
-/// with none gets 0.
+/// [`measure_cast`] found. Only the part that looks like light counts: near-grey grass, skin or sky is a colour of
+/// the scene. A range whose cast runs against the photo's as a whole (blue shade beside sun) is left alone; ranges
+/// the photo barely has near-neutral colours in keep a weaker shift, and a range with none gets 0.
 pub fn auto_shifts(measured: &[([f32; 2], f32); 3], strength: f32) -> [CastShift; 3] {
-    measured.map(|([a, b], cover)| {
+    let (sn, cs) = LIGHT_HUE.to_radians().sin_cos();
+    // along the light's line (+ warm, − blue) and across it
+    let parts = measured.map(|([a, b], cover)| (a * cs + b * sn, b * cs - a * sn, cover));
+    let whole: f32 = parts.iter().map(|(along, _, cover)| along * cover).sum();
+    parts.map(|(along, across, cover)| {
+        let along = match along {
+            x if x * whole <= 0.0 => 0.0,
+            x if x < 0.0 => x * BLUE_LIGHT,
+            x => x,
+        };
+        let across = across * OFF_LIGHT;
+        let (a, b) = (along * cs - across * sn, along * sn + across * cs);
         // trust a range fully once a fifth of it is near grey
         let trust = smooth(0.0, 0.2, cover) * strength;
         let v = |x: f32| ((-x * trust / SHIFT_AT_100 * 100.0).clamp(-100.0, 100.0) as f64).round();
         CastShift { temp: v(b), tint: v(a) }
     })
+}
+
+/// Long edge of the render [`auto_cast`] measures.
+const AUTO_EDGE: usize = 384;
+
+/// Color Cast Auto: `s` with the Temp and Tint of each tonal range set to take back `strength` (0..1) of the cast
+/// of `src` as it renders without them (warm/cool and skin protection stay). `None` for a black and white photo.
+pub fn auto_cast(src: &lightcraft_raster::Rgb32f, info: &crate::SourceInfo, s: &DevelopSettings, strength: f32) -> Option<DevelopSettings> {
+    if crate::colorops::is_bw_settings(s) {
+        return None;
+    }
+    let mut d = s.clone();
+    d.set_section_enabled("cast", true);
+    [d.cast.shadows, d.cast.midtones, d.cast.highlights] = Default::default();
+    let img = crate::render(src, info, &d, &crate::RenderRequest::fit(AUTO_EDGE, AUTO_EDGE)).image;
+    [d.cast.shadows, d.cast.midtones, d.cast.highlights] = auto_shifts(&measure_cast(&img), strength);
+    Some(d)
 }
 
 #[cfg(test)]
@@ -446,6 +483,25 @@ mod tests {
         st.cast_people = Some(Vec::new());
         let none = CastOps::new(&st).expect("active");
         assert!((none.at(none.reach(0.45, 0.3)).apply(skin, skin)[2] - skin[2]).abs() > moved(face) * 3.0, "no faces, no protection");
+    }
+
+    #[test]
+    fn auto_leaves_the_colours_of_the_scene() {
+        let shifts = |h: f32, c: f32| {
+            let x = lch(0.6, c, h);
+            auto_shifts(&[([x[1], x[2]], 0.5); 3], 1.0)
+        };
+        let size = |s: &CastShift| s.temp.hypot(s.tint);
+        // a lamp's cast goes; the same amount of grass green or skin pink mostly stays
+        let lamp = size(&shifts(65.0, 0.03)[1]);
+        assert!(lamp > 45.0, "{lamp}");
+        for h in [150.0, 160.0, 345.0] {
+            assert!(size(&shifts(h, 0.03)[1]) < lamp * 0.3, "hue {h}: {:?}", shifts(h, 0.03)[1]);
+        }
+        // blue highlights (sky) over a warm photo are not warmed, and don't hold the rest back
+        let (warm, blue) = (lch(0.6, 0.03, 65.0), lch(0.6, 0.03, 245.0));
+        let s = auto_shifts(&[([warm[1], warm[2]], 0.5), ([warm[1], warm[2]], 0.5), ([blue[1], blue[2]], 0.3)], 1.0);
+        assert!(size(&s[0]) > 45.0 && size(&s[2]) < 1.0, "{s:?}");
     }
 
     #[test]

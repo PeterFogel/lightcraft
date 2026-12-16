@@ -32,8 +32,6 @@ pub(crate) const LABEL: &str = "Match Edited Photos";
 
 /// Edited photos averaged for each photo's exposure.
 const NEAREST: usize = 3;
-/// The long edge of the renders Color Cast's fit measures (as Color Cast Auto's).
-const CAST_PROBE_EDGE: usize = 384;
 
 /// What a photo is compared and fitted by.
 #[derive(Clone, Copy, Debug, Default)]
@@ -154,20 +152,10 @@ fn carry_wb(
 /// The Temp/Tint Color Cast Auto would give each tonal range of this photo under these settings (its own tonal
 /// shifts left out), or `None` when the pixels can't be read now or the photo is black and white.
 fn cast_auto_of(s: &mut Session, id: PhotoId, d: &DevelopSettings) -> Option<[CastShift; 3]> {
-    if lightcraft_pipeline::colorops::is_bw_settings(d) {
-        return None;
-    }
     let src = s.source_now(id, SourceLevel::Thumb).ok()?;
     let info = s.source_info(id);
-    let mut probe = d.clone();
-    probe.cast.shadows = CastShift::default();
-    probe.cast.midtones = CastShift::default();
-    probe.cast.highlights = CastShift::default();
-    probe.set_section_enabled("cast", true);
-    let req = lightcraft_pipeline::RenderRequest::fit(CAST_PROBE_EDGE, CAST_PROBE_EDGE);
-    let img = lightcraft_pipeline::render(&src, &info, &probe, &req).image;
-    let measured = lightcraft_pipeline::cast::measure_cast(&img);
-    Some(lightcraft_pipeline::cast::auto_shifts(&measured, super::color::CAST_AUTO_STRENGTH as f32))
+    let a = lightcraft_pipeline::cast::auto_cast(&src, &info, d, super::color::CAST_AUTO_STRENGTH as f32)?;
+    Some([a.cast.shadows, a.cast.midtones, a.cast.highlights])
 }
 
 /// Color Cast's tonal shifts fitted to this photo: the edited photo's correction stays the same distance from

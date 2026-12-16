@@ -10,6 +10,7 @@ mod before;
 pub(crate) mod browse;
 mod cast_faces;
 mod color;
+pub use color::cast_auto_strength;
 pub(crate) mod convert;
 mod cull;
 pub mod curves;
