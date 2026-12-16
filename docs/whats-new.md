@@ -126,6 +126,9 @@
   raw. Its Camera recipe card in Info says it was made from the raw.
 - Deleting a RAW+JPEG pair sends both files to Recently Deleted, so the camera JPEG no longer turns up on its own;
   restoring either brings both back, stacked again. A JPEG kept as a separate photo is deleted on its own.
+- A raw you haven't edited exports from the JPEG the camera wrote with it (Export ▸ Use the camera JPEG for unedited
+  raws, on by default; `cameraJpeg` in automation): the file keeps the raw's name, rating, keywords and title, and the
+  look is exactly the camera's. An edited raw, or one whose JPEG was edited, exports from the raw as before.
 
 ### A raw and its JPEG can show as one photo
 - A camera set to RAW+JPEG writes `DSC_0001.NEF` and `DSC_0001.JPG`, and the library showed every picture twice.

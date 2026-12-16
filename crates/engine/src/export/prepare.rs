@@ -110,6 +110,17 @@ pub fn prepare_batch(session: &mut crate::Session, ids: &[lightcraft_catalog::Ph
     ids.iter().enumerate().map(|(i, id)| prepare_guarded(session, *id, o, i + 1, guard.clone(), now, album_name.as_deref())).collect()
 }
 
+/// [`ExportOptions::camera_jpeg`]: the camera JPEG to export instead of raw `id`, when `id` is a
+/// raw with no edits stacked with the JPEG the camera wrote with it, and that JPEG has none either.
+fn camera_jpeg_of(session: &crate::Session, id: lightcraft_catalog::PhotoId, o: &ExportOptions) -> Option<lightcraft_catalog::PhotoId> {
+    if !o.camera_jpeg || !o.format.is_rendered() || o.hdr {
+        return None;
+    }
+    let pair = session.catalog.raw_jpeg_pair_stack(id).filter(|pair| pair.raw == id)?;
+    let unedited = |id| session.catalog.photo(id).is_some_and(|p| !p.is_edited() && !p.deleted);
+    (unedited(pair.raw) && unedited(pair.jpeg)).then_some(pair.jpeg)
+}
+
 fn prepare_guarded(
     session: &mut crate::Session,
     id: lightcraft_catalog::PhotoId,
@@ -121,6 +132,12 @@ fn prepare_guarded(
 ) -> Result<PreparedExport, String> {
     let p = session.catalog.photo(id).ok_or("no such photo")?;
     let file_name = o.file_name_for(p, seq);
+    // fork: an unedited raw goes out as the JPEG the camera wrote with it; the name, the metadata
+    // (rating, keywords, title…) and the photo the export counts for stay the raw's
+    let asked = p;
+    let photo = id;
+    let id = camera_jpeg_of(session, id, o).unwrap_or(id);
+    let p = session.catalog.photo(id).ok_or("no such photo")?;
     let source_dir = original_folder(&p.source);
     let subfolder = super::place::expand_subfolder(&o.subfolder, album, now);
     // HDR output only for photos edited in HDR; the rest of the batch exports as usual
@@ -137,7 +154,7 @@ fn prepare_guarded(
         let (nw, nh) = lightcraft_pipeline::native_output_size(p.width.max(1) as usize, p.height.max(1) as usize, &p.develop);
         let native_px = (nw.round().max(1.0) * nh.round().max(1.0)) as usize;
         let label = p.file_name.clone();
-        let meta = export_metadata(p, &session.catalog, o);
+        let meta = export_metadata(asked, &session.catalog, o);
         let gain_map = o.hdr_output() && o.format == ExportFormat::Jpeg;
         let mut job = session.export_job(id, w, h, o.effective_space(), o.effective_depth())?;
         job.request.exact_size = true;
@@ -178,7 +195,7 @@ fn prepare_guarded(
         };
         (work, weight)
     };
-    Ok(PreparedExport { photo: id, file_name, source_dir, subfolder, work, guard, weight })
+    Ok(PreparedExport { photo, file_name, source_dir, subfolder, work, guard, weight })
 }
 
 /// The folder a photo's original is in, for [`DestinationMode::SameAsOriginal`]. None for a demo

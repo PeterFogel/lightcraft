@@ -184,6 +184,31 @@ fn deleting_a_pair_takes_its_jpeg_along_and_restoring_brings_both_back_stacked()
 }
 
 #[test]
+fn an_unedited_raw_exports_from_its_camera_jpeg() {
+    use crate::export::{ExportOptions, export_photo};
+    let dir = shoot("export-camera-jpeg");
+    let mut s = Session::new().with_fs();
+    import(&mut s, &dir, json!({"pairRawJpeg": true}));
+    let raw = id_named(&s, &dir, "IMG_0001.DNG");
+    let px = |b: &[u8]| lightcraft_codecs::decode(b, Default::default()).unwrap().image.data;
+    let distance = |a: &[[f32; 3]], b: &[[f32; 3]]| {
+        a.iter().zip(b).flat_map(|(x, y)| (0..3).map(move |c| (x[c] - y[c]).abs())).sum::<f32>() / a.len().max(1) as f32
+    };
+    let camera = px(&std::fs::read(dir.join("img_0001.jpg")).unwrap());
+    let opts = |on: bool| ExportOptions::from_json(&json!({"format": "jpeg", "quality": 100, "cameraJpeg": on}));
+    let from_jpeg = export_photo(&mut s, raw, &opts(true), 1).unwrap();
+    let from_raw = export_photo(&mut s, raw, &opts(false), 1).unwrap();
+    assert!(from_jpeg.file_name.starts_with("IMG_0001"), "named after the raw: {}", from_jpeg.file_name);
+    assert!(distance(&px(&from_jpeg.bytes), &camera) < distance(&px(&from_raw.bytes), &camera), "the camera JPEG went out");
+    // an edited raw exports its edits
+    s.execute("library.select", &json!({"ids": [raw.0]})).unwrap();
+    s.execute("develop.set", &json!({"control": "light.exposure", "value": 1.0})).unwrap();
+    let edited = export_photo(&mut s, raw, &opts(true), 1).unwrap();
+    assert!(distance(&px(&edited.bytes), &camera) > distance(&px(&from_jpeg.bytes), &camera));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_library_preference_is_the_imports_default() {
     let dir = shoot("pref");
     let mut s = Session::new().with_fs();

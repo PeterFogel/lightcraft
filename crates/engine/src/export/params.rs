@@ -33,6 +33,7 @@ impl Default for ExportOptions {
             add_to_photos: false,
             photos_album: String::new(),
             hdr_transfer: HdrCurve::Pq,
+            camera_jpeg: true,
         }
     }
 }
@@ -67,6 +68,7 @@ pub const OPTION_PARAMS: &[&str] = &[
     "dngCompression",
     "metadata",
     "removeLocation",
+    "cameraJpeg",
     "watermark",
     "colorSpace",
     "bitDepth",
@@ -282,7 +284,7 @@ impl ExportOptions {
                     }
                     serde_json::from_value::<Resize>(v.clone()).map_err(|e| bad(format!("`{k}`: {e}")))?;
                 }
-                "dontEnlarge" | "removeLocation" | "background" | "hdr" | "jxlLossless" | "jxlProgressive" => {
+                "dontEnlarge" | "removeLocation" | "background" | "hdr" | "jxlLossless" | "jxlProgressive" | "cameraJpeg" => {
                     boolean(k, v)?;
                 }
                 "addToPhotos" => {
@@ -456,6 +458,7 @@ impl ExportOptions {
             add_to_photos: p.get("addToPhotos").and_then(Value::as_bool).unwrap_or(d.add_to_photos),
             photos_album: s("photosAlbum").map_or(d.photos_album, |a| a.trim().to_string()),
             hdr_transfer: s("hdrTransfer").and_then(HdrCurve::parse).unwrap_or(d.hdr_transfer),
+            camera_jpeg: p.get("cameraJpeg").and_then(Value::as_bool).unwrap_or(d.camera_jpeg),
         }
     }
 

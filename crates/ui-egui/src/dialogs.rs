@@ -1630,6 +1630,11 @@ fn export_output_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut Exp
     if !matches!(opts.metadata, M::None | M::Copyright) {
         ui.checkbox(&mut opts.remove_location, crate::i18n::tr("Remove location info"));
     }
+    // fork
+    if opts.format.is_rendered() {
+        ui.checkbox(&mut opts.camera_jpeg, crate::i18n::tr("Use the camera JPEG for unedited raws"))
+            .on_hover_text(crate::i18n::tr("A raw you haven't edited, stacked with the JPEG the camera wrote with it, exports from that JPEG."));
+    }
     export_watermark(app, ui, opts, full_size, resize);
 }
 

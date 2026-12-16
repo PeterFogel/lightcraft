@@ -115,6 +115,9 @@ pub struct ExportOptions {
     pub photos_album: String,
     /// The curve of an HDR AVIF: PQ (default) or HLG.
     pub hdr_transfer: HdrCurve,
+    /// Fork: a raw with no edits whose camera JPEG is stacked with it (a RAW+JPEG pair) exports
+    /// from that JPEG, exactly as the camera made it (rendered formats; on by default).
+    pub camera_jpeg: bool,
 }
 
 #[cfg(test)]
