@@ -333,7 +333,11 @@ pub fn apply_with(
     let at = |v: f64| if v.is_finite() && v > 0.0 { v.round() as usize } else { 0 };
     let origin = frame.view.map_or((0, 0), |v| (at(v.x), at(v.y)));
     let r = radius_px(s, px_per_long);
-    if r >= 0.5 {
+    if r >= 0.5
+        && let Some(coc) = crate::timed("lens blur depth", || depth_coc(img, s, frame, mattes))
+    {
+        blur(img, &coc, r, boost_of(s.lens_blur.boost), origin);
+    } else if r >= 0.5 {
         let focus = crate::timed("lens blur focus", || focus_with(img, s, frame, mattes, subject));
         if focus.data.len() == img.data.len() {
             // the blur grows with the distance from what is in focus, as with depth
@@ -372,6 +376,56 @@ pub fn apply_with(
         }
         blur(img, &coc, r, boost_of(a.lens_blur_boost), origin);
     }
+}
+
+/// How far from the focal plane (in the photo's 0..1 depths) the blur reaches its full size, at
+/// Transition 0 and 100: a short and a long depth of field.
+const DEPTH_SPREAD: (f32, f32) = (0.04, 0.6);
+
+/// With a depth map ([`lightcraft_develop::LensBlur::depth`]): each pixel's circle of confusion
+/// (0..1) from its distance in depth from the focal plane (`focal_distance` ± `focal_range` / 2),
+/// growing over the Transition's depth spread, as a lens's does; its edges snapped to the photo's
+/// (the map is coarser than the photo). A chosen In Focus mask (e.g. the subject Find Subject
+/// selected) stays sharp whatever its depth, then the Focus and Blur brushes have the last word.
+/// `None` without a map.
+fn depth_coc(img: &Rgb32f, s: &DevelopSettings, frame: &Frame, mattes: Option<&Mattes>) -> Option<Vec<f32>> {
+    let b = &s.lens_blur;
+    let grid = masks::SegGrid::new(b.depth.as_ref()?)?;
+    let (w, h) = (img.width, img.height);
+    let view = frame;
+    // (the map lives on the photo as shot, as a mask's coordinates do)
+    let frame = &*frame.for_mask(true);
+    let m = frame.out_to_mask(w, h);
+    let pct = |v: f64| if v.is_finite() { (v / 100.0).clamp(0.0, 1.0) as f32 } else { 0.0 };
+    let (focal, half) = (pct(b.focal_distance), pct(b.focal_range) / 2.0);
+    let t = pct(b.transition);
+    let spread = DEPTH_SPREAD.0 + (DEPTH_SPREAD.1 - DEPTH_SPREAD.0) * t;
+    let mut coc = Plane::new(w, h);
+    crate::for_rows(&mut coc.data, w, |y, row| {
+        for (x, v) in row.iter_mut().enumerate() {
+            let d = lightcraft_develop::SegMask::depth_of(grid.logit(m.apply(lightcraft_geom::Point::new(x as f64 + 0.5, y as f64 + 0.5))));
+            *v = smooth(0.0, spread, (d - focal).abs() - half);
+        }
+    });
+    let log_l = img.map(crate::local::log_lum);
+    let cell = grid.cell_px(frame, w);
+    if cell >= 0.5 {
+        coc = masks::guided_cross(&log_l, &coc, (masks::DEPTH_WINDOW * cell).max(1.0) as f32, masks::DEPTH_EPS);
+    }
+    if let Some(mask) = focus_mask(s) {
+        let keep = masks::evaluate_one(mask, view, w, h, img, &log_l, s.light.exposure as f32, mattes);
+        coc.data.iter_mut().zip(&keep.data).for_each(|(c, k)| *c *= 1.0 - k.clamp(0.0, 1.0));
+    }
+    let brush = |strokes: &[BrushStroke]| {
+        (!strokes.is_empty()).then(|| masks::shape_alpha(&MaskShape::Brush { strokes: strokes.to_vec() }, frame, w, h, img, &log_l, 0.0, mattes))
+    };
+    if let Some(f) = brush(&b.focus_strokes) {
+        coc.data.iter_mut().zip(&f.data).for_each(|(c, f)| *c *= 1.0 - f.clamp(0.0, 1.0));
+    }
+    if let Some(bl) = brush(&b.blur_strokes) {
+        coc.data.iter_mut().zip(&bl.data).for_each(|(c, b)| *c = c.max(b.clamp(0.0, 1.0)));
+    }
+    Some(coc.data.into_iter().map(|c| if c.is_finite() { c.clamp(0.0, 1.0) } else { 0.0 }).collect())
 }
 
 /// How much of the full blur each pixel gets for its distance from the focus: [`EDGE_BLUR`] at

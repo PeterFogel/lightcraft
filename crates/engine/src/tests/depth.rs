@@ -47,3 +47,26 @@ fn a_depth_grid_puts_the_nearest_at_0_and_the_farthest_at_1() {
     assert!(row(0) > 0.9 && row(15) < 0.1, "top far {}, bottom near {}", row(0), row(15));
     assert!((1..16).all(|y| row(y) <= row(y - 1)), "farther up the image");
 }
+
+#[test]
+fn lens_blur_by_depth_focuses_at_the_depth_clicked() {
+    let mut s = Session::with_demo();
+    s.segmenter.dir = Some(std::env::temp_dir().join(format!("lc-no-depth-lens-{}", std::process::id())).join("sam3"));
+    let id = s.active().unwrap();
+    let e = s.execute("lensBlur.useDepth", &json!({})).unwrap_err().to_string();
+    assert!(e.contains("depth"), "says what is missing: {e}");
+    assert!(s.develop_of(id).unwrap().lens_blur.depth.is_none() && !s.develop_of(id).unwrap().lens_blur.enabled, "nothing half-made");
+
+    // near at the top, far at the bottom; a Depth Range's map is reused without the model
+    let map = SegMask::from_depth(8, &(0..64).map(|i| (i / 8) as f32 / 7.0).collect::<Vec<_>>());
+    s.execute("mask.add", &json!({"kind": "depthRange", "depth": map})).unwrap();
+    let top = s.execute("lensBlur.useDepth", &json!({"point": [0.5, 0.05]})).unwrap();
+    let bottom = s.execute("lensBlur.useDepth", &json!({"point": [0.5, 0.95]})).unwrap();
+    let (near, far) = (top["focalDistance"].as_f64().unwrap(), bottom["focalDistance"].as_f64().unwrap());
+    assert!(near < far, "the far part focuses farther: {near} vs {far}");
+    let b = s.develop_of(id).unwrap().lens_blur.clone();
+    assert!(b.enabled && b.amount > 0.0 && b.depth.is_some(), "the blur is on, from the map");
+    assert!(s.execute("lensBlur.useDepth", &json!({"point": "middle"})).is_err(), "a point is [x, y]");
+    s.execute("lensBlur.noDepth", &json!({})).unwrap();
+    assert!(s.develop_of(id).unwrap().lens_blur.depth.is_none());
+}

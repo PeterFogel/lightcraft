@@ -379,7 +379,7 @@ impl SegGrid {
 
     /// Output pixels per grid cell (the longer side of a cell: the grid is square over a
     /// rectangle).
-    fn cell_px(&self, frame: &Frame, w: usize) -> f64 {
+    pub(crate) fn cell_px(&self, frame: &Frame, w: usize) -> f64 {
         let px = frame.px_per_long(w) / frame.ow.max(frame.oh).max(1e-9);
         ((self.r[2] - self.r[0]) * frame.ow).max((self.r[3] - self.r[1]) * frame.oh) * px / self.side.max(1) as f64
     }
@@ -390,9 +390,9 @@ impl SegGrid {
 const SEG_WINDOW: f64 = 1.5;
 /// A Depth Range's edge refinement window, in cells of its depth map: wide enough to reach from
 /// the map's soft edge to the photo's.
-const DEPTH_WINDOW: f64 = 2.5;
+pub(crate) const DEPTH_WINDOW: f64 = 2.5;
 /// A Depth Range's guided-filter regularization (EV² of log luminance).
-const DEPTH_EPS: f32 = 0.004;
+pub(crate) const DEPTH_EPS: f32 = 0.004;
 /// [`sample_seg`]'s guided-filter regularization (EV² of log luminance): an edge of ~0.1 EV
 /// contrast counts half.
 const SEG_EPS: f32 = 0.01;

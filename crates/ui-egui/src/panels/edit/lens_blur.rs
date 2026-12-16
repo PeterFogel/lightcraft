@@ -29,6 +29,7 @@ pub(super) fn lens_blur(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopS
     control(app, ui, d, "lensBlur.amount", b.enabled);
     control(app, ui, d, "lensBlur.boost", b.enabled);
     control(app, ui, d, "lensBlur.transition", b.enabled);
+    depth_rows(app, ui, d);
     // the focus controls do nothing while the blur is off: shown, but not usable
     let has_mask = b.focus_mask.and_then(|id| d.masks.iter().find(|m| m.id == id)).is_some();
     if app.ui.tool == "lensBlurShape" && (!b.enabled || has_mask || b.shape == lightcraft_develop::FocusShape::Auto) {
@@ -120,6 +121,55 @@ pub(super) fn lens_blur(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopS
         );
     }));
     lens_blur_brush(app, ui, b);
+}
+
+/// Blur by Depth: the blur grows with each part's distance in depth from the focus, from the
+/// photo's depth map (the depth model, on this computer); then Focal Distance / Focal Range and
+/// Click to Focus, which shows the map and focuses where the photo is clicked.
+fn depth_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {
+    let b = &d.lens_blur;
+    let has = b.depth.is_some();
+    if (!has || !b.enabled) && app.ui.tool == "lensBlurDepthFocus" {
+        app.ui.tool.clear();
+    }
+    if !lightcraft_engine::depth::AVAILABLE && !has {
+        return;
+    }
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 4, bottom: 2 }).show(ui, |ui| {
+        let mut on = has;
+        let r = ui.checkbox(&mut on, crate::i18n::tr("Blur by Depth"));
+        register(ui, "check:lensBlur.depth", r.rect);
+        let r =
+            r.on_hover_text(crate::i18n::tr("Blur more the farther each part is from the focus, from the photo's depth map (AI, on this computer)"));
+        if r.changed() {
+            if !on {
+                let _ = app.run("lensBlur.noDepth", json!({}));
+            } else if !lightcraft_engine::depth::installed(&app.session) {
+                match app.run("depth.model.download", json!({})) {
+                    Ok(_) => app.toast(ui.ctx(), crate::i18n::tr("Downloading the depth model (99 MB)… Click Blur by Depth again when it is done")),
+                    Err(e) => app.toast(ui.ctx(), e),
+                }
+            } else if let Err(e) = app.run("lensBlur.useDepth", json!({})) {
+                app.toast(ui.ctx(), e);
+            }
+        }
+    });
+    if !has {
+        return;
+    }
+    control(app, ui, d, "lensBlur.focalDistance", b.enabled);
+    control(app, ui, d, "lensBlur.focalRange", b.enabled);
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 4 }).show(ui, |ui| {
+        ui.add_enabled_ui(b.enabled, |ui| {
+            let active = app.ui.tool == "lensBlurDepthFocus";
+            let r = text_button(ui, "lensBlurDepthFocus", "Click to Focus", active).on_hover_text(crate::i18n::tr(
+                "Shows the depth map (near light, far dark, in focus tinted): click the photo where it should be sharp",
+            ));
+            if r.clicked() {
+                if active { app.ui.tool.clear() } else { app.ui.tool = "lensBlurDepthFocus".into() }
+            }
+        });
+    });
 }
 
 /// The Lens Blur focus area's shape when no mask sets it: one button per shape, each showing it

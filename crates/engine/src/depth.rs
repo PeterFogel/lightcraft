@@ -121,9 +121,12 @@ pub fn download_status() -> serde_json::Value {
 /// A depth map the photo's settings already hold (another Depth Range computed it).
 fn stored(s: &Session, id: PhotoId) -> Option<SegMask> {
     let d = s.develop_of(id)?;
-    d.masks.iter().flat_map(|m| &m.components).find_map(|c| match &c.shape {
-        MaskShape::DepthRange { depth: Some(g), .. } if !g.data.is_empty() => Some(g.clone()),
-        _ => None,
+    let lens = d.lens_blur.depth.clone().filter(|g| !g.data.is_empty());
+    lens.or_else(|| {
+        d.masks.iter().flat_map(|m| &m.components).find_map(|c| match &c.shape {
+            MaskShape::DepthRange { depth: Some(g), .. } if !g.data.is_empty() => Some(g.clone()),
+            _ => None,
+        })
     })
 }
 
@@ -139,7 +142,9 @@ pub fn depth_map(s: &mut Session, id: PhotoId) -> Result<SegMask, EngineError> {
     if !installed(s) {
         return Err(EngineError::Other(NOT_INSTALLED.into()));
     }
-    let (_, d) = s.segment_key(id).ok_or_else(|| EngineError::Other("no such photo".into()))?;
+    let (_, mut d) = s.segment_key(id).ok_or_else(|| EngineError::Other("no such photo".into()))?;
+    // the photo as shot, not as already blurred: a blurred background reads as farther or flat
+    d.lens_blur.enabled = false;
     let job = s.preview_job(id, LOOK_EDGE, LOOK_EDGE, false, &d).ok_or_else(|| EngineError::Other("no such photo".into()))?;
     let img = job.run().rendered.map_err(EngineError::Other)?.image;
     let (w, h) = (img.width, img.height);
@@ -212,4 +217,39 @@ pub fn split(map: &SegMask) -> f64 {
         }
     }
     ((at + 1) as f64 / BINS as f64 + 0.03).clamp(0.05, 0.95)
+}
+
+/// The depth (0 nearest … 1 farthest) at `at` (normalized coordinates on the upright, uncropped
+/// photo): the median of the 5 × 5 cells around it, so one stray cell does not decide.
+pub fn depth_at(map: &SegMask, at: lightcraft_geom::Point) -> Option<f64> {
+    let side = map.side as usize;
+    let logits = map.logits()?;
+    if side == 0 || logits.len() < side * side || !(at.x.is_finite() && at.y.is_finite()) {
+        return None;
+    }
+    let cell = |v: f64| ((v.clamp(0.0, 1.0) * side as f64) as usize).min(side - 1);
+    let (cx, cy) = (cell(at.x), cell(at.y));
+    let mut near: Vec<f32> = (cy.saturating_sub(2)..=(cy + 2).min(side - 1))
+        .flat_map(|y| (cx.saturating_sub(2)..=(cx + 2).min(side - 1)).map(move |x| (x, y)))
+        .map(|(x, y)| SegMask::depth_of(logits[y * side + x]))
+        .collect();
+    near.sort_by(f32::total_cmp);
+    near.get(near.len() / 2).map(|d| f64::from(*d))
+}
+
+/// The photo's near part (below [`split`]), where its subject usually is: its middle depth and how
+/// deep it reaches (between its 10th and 90th percentiles), for the focus and Focal Range (0..1).
+pub fn near_band(map: &SegMask) -> (f64, f64) {
+    let Some(logits) = map.logits() else {
+        return (0.0, 0.1);
+    };
+    let cut = split(map) as f32;
+    let mut near: Vec<f32> = logits.iter().map(|l| SegMask::depth_of(*l)).filter(|d| *d < cut).collect();
+    if near.is_empty() {
+        return (0.0, 0.1);
+    }
+    near.sort_by(f32::total_cmp);
+    let at = |q: f64| f64::from(near[((near.len() - 1) as f64 * q) as usize]);
+    let (lo, hi) = (at(0.1), at(0.9));
+    ((lo + hi) / 2.0, hi - lo)
 }

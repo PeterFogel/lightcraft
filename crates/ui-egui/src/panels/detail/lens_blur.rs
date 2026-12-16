@@ -1,5 +1,5 @@
-//! Lens Blur's tools on the photo: moving and resizing its fixed focus shape, and painting its
-//! Focus / Blur refinement brushes.
+//! Lens Blur's tools on the photo: moving and resizing its fixed focus shape, painting its
+//! Focus / Blur refinement brushes, and clicking where it focuses on its depth map.
 
 use super::geometry::CanvasMap;
 use super::masks::{frame_long_norm, pen_force, pin, record_pressure};
@@ -142,6 +142,30 @@ pub(super) fn lens_blur_brush_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui
                    "pressure": pressure}),
         );
         if let Err(e) = r {
+            app.toast(ui.ctx(), e);
+        }
+    }
+}
+
+/// Click to Focus (Lens Blur by depth): the depth map over the photo with the depths in focus
+/// tinted; a click focuses at the depth of the point clicked (one undo step).
+pub(super) fn lens_blur_depth_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, map: &CanvasMap, d: &DevelopSettings) {
+    let b = &d.lens_blur;
+    let Some(grid) = b.depth.as_ref() else { return };
+    let clip = app.canvas_rect.unwrap_or(map.rect);
+    // the map lives on the photo as shot, as a mask's coordinates do
+    let on_photo = map.for_mask(true);
+    let pct = |v: f64| if v.is_finite() { (v / 100.0).clamp(0.0, 1.0) as f32 } else { 0.0 };
+    let (focal, half) = (pct(b.focal_distance), pct(b.focal_range) / 2.0);
+    super::masks::paint_depth_map(ui, &on_photo, grid, ((focal - half).max(0.0), (focal + half).min(1.0), 0.02), clip);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+    }
+    if resp.clicked()
+        && let Some(q) = resp.interact_pointer_pos()
+    {
+        let n = on_photo.norm(q);
+        if let Err(e) = app.run("lensBlur.useDepth", json!({"point": [n.x, n.y]})) {
             app.toast(ui.ctx(), e);
         }
     }

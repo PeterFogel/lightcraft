@@ -65,3 +65,45 @@ fn a_depth_range_selects_the_far_or_the_near_part() {
     let plain = render(&src, &info, &DevelopSettings::default(), &req).image;
     assert_eq!(rows(&render(&src, &info, &none, &req).image, 0.0, 1.0), rows(&plain, 0.0, 1.0));
 }
+
+/// How sharp the rows between `y0` and `y1` are: the mean difference between neighbouring pixels.
+fn detail(img: &Rgba8, y0: f64, y1: f64) -> f64 {
+    let (w, h) = (img.width, img.height);
+    let (a, b) = ((y0 * h as f64) as usize, (y1 * h as f64) as usize);
+    let mut sum = 0.0;
+    for y in a..b {
+        for x in 1..w {
+            sum += (f64::from(img.data[y * w + x][1]) - f64::from(img.data[y * w + x - 1][1])).abs();
+        }
+    }
+    sum / ((b - a) * (w - 1)) as f64
+}
+
+#[test]
+fn lens_blur_by_depth_blurs_more_the_farther_from_the_focus() {
+    // fine stripes everywhere: only the blur tells the rows apart
+    let src = Arc::new(Rgb32f::from_fn(W, H, |x, _| if (x / 2) % 2 == 0 { [0.6; 3] } else { [0.05; 3] }));
+    let info = SourceInfo::default();
+    let req = RenderRequest::fit(W, H);
+    let blurred = |depth: SegMask, focal: f64, transition: f64| {
+        let mut s = DevelopSettings::default();
+        s.lens_blur.enabled = true;
+        s.lens_blur.amount = 80.0;
+        s.lens_blur.transition = transition;
+        s.lens_blur.focal_distance = focal;
+        s.lens_blur.depth = Some(depth);
+        render(&src, &info, &s, &req).image
+    };
+    // focused near (the bottom half): the far top is blurred, the bottom stays sharp; focused far,
+    // the other way round
+    let near = blurred(far_on_top(), 0.0, 0.0);
+    assert!(detail(&near, 0.6, 0.95) > 2.0 * detail(&near, 0.05, 0.4), "near focus: {} vs {}", detail(&near, 0.6, 0.95), detail(&near, 0.05, 0.4));
+    let far = blurred(far_on_top(), 100.0, 0.0);
+    assert!(detail(&far, 0.05, 0.4) > 2.0 * detail(&far, 0.6, 0.95), "far focus");
+    // depth growing smoothly up the photo, focused at the bottom: sharper the nearer
+    const SIDE: usize = 32;
+    let ramp: Vec<f32> = (0..SIDE * SIDE).map(|i| 1.0 - (i / SIDE) as f32 / (SIDE - 1) as f32).collect();
+    let soft = blurred(SegMask::from_depth(SIDE, &ramp), 0.0, 100.0);
+    let (top, mid, bottom) = (detail(&soft, 0.05, 0.25), detail(&soft, 0.4, 0.6), detail(&soft, 0.8, 0.95));
+    assert!(bottom > mid && mid > top, "the blur grows with depth: {bottom} > {mid} > {top}");
+}

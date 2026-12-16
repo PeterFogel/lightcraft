@@ -1216,8 +1216,11 @@ impl Default for Mask {
 
 impl DevelopSettings {
     /// Calls `f` for every segmentation grid stored in these settings (the `seg` and `detail`
-    /// of Object and Prompt mask shapes, and the depth map of a Depth Range).
+    /// of Object and Prompt mask shapes, the depth map of a Depth Range and of the Lens Blur).
     pub fn visit_seg_masks(&self, f: &mut impl FnMut(&crate::SegMask)) {
+        if let Some(d) = &self.lens_blur.depth {
+            f(d);
+        }
         for mask in &self.masks {
             for component in &mask.components {
                 visit_shape(&component.shape, f);
@@ -1228,6 +1231,9 @@ impl DevelopSettings {
     /// [`DevelopSettings::visit_seg_masks`] with mutable access (resolving references into a
     /// snapshot's grid table).
     pub fn visit_seg_masks_mut(&mut self, f: &mut impl FnMut(&mut crate::SegMask)) {
+        if let Some(d) = &mut self.lens_blur.depth {
+            f(d);
+        }
         for mask in &mut self.masks {
             for component in &mut mask.components {
                 visit_shape_mut(&mut component.shape, f);
@@ -1352,9 +1358,10 @@ pub struct LensBlur {
     pub enabled: bool,
     /// Blur of what is out of focus, 0..100 (100: a disc of 3.5 % of the long edge).
     pub amount: f64,
-    /// Reserved for a depth map (not rendered yet).
+    /// With a [`LensBlur::depth`] map: the depth in focus, 0 (the photo's nearest) … 100 (its farthest).
     pub focal_distance: f64,
-    /// Reserved for a depth map (not rendered yet).
+    /// With a [`LensBlur::depth`] map: how deep a band around [`LensBlur::focal_distance`] stays
+    /// fully sharp, 0..100 of the photo's depths.
     pub focal_range: f64,
     /// How much brighter the out-of-focus highlights turn into bokeh discs, 0..100. Omitted while
     /// 0, so settings without it keep their JSON (and hash).
@@ -1385,6 +1392,11 @@ pub struct LensBlur {
     /// the shape's preset, in the middle of the crop.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub area: Option<FocusArea>,
+    /// The photo's depth map (0 nearest … 1 farthest, as a Depth Range's, [`crate::SegMask::from_depth`]):
+    /// with it, the blur grows with each pixel's distance in depth from the focal plane, as a lens's
+    /// does, instead of with its distance from the focus area. Omitted while there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<crate::SegMask>,
 }
 
 /// A fixed focus shape on the photo: an upright ellipse.
@@ -1485,6 +1497,7 @@ impl Default for LensBlur {
             amount: 0.0,
             focal_distance: 0.0,
             focal_range: 0.0,
+            depth: None,
             boost: 0.0,
             focus_mask: None,
             focus_strokes: Vec::new(),

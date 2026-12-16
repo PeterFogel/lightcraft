@@ -1120,6 +1120,13 @@ fn depth_map_overlay(app: &LightcraftApp, ui: &egui::Ui, map: &CanvasMap, d: &De
     }) else {
         return;
     };
+    paint_depth_map(ui, &map.for_mask(m.on_photo), grid, (lo, hi, feather), clip);
+}
+
+/// A depth map over the photo (near light, far dark), the depths `band` (lo, hi, feather) picks
+/// tinted in the accent colour; `map` maps the map's coordinates (a mask's) to the screen.
+pub(super) fn paint_depth_map(ui: &egui::Ui, map: &CanvasMap, grid: &lightcraft_develop::SegMask, band: (f32, f32, f32), clip: Rect) {
+    let (lo, hi, feather) = band;
     let tint = Tokens::get(ui.ctx()).accent;
     let key = {
         use std::hash::{Hash, Hasher};
@@ -1153,7 +1160,6 @@ fn depth_map_overlay(app: &LightcraftApp, ui: &egui::Ui, map: &CanvasMap, d: &De
             t
         }
     };
-    let map = map.for_mask(m.on_photo);
     const N: usize = 32;
     let mut mesh = egui::Mesh::with_texture(tex.id());
     for j in 0..=N {
