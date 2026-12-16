@@ -16,24 +16,16 @@ use crate::theme::Tokens;
 use crate::widgets::{divider, icon_button, register, slider};
 use crate::{HoverPreview, LightcraftApp};
 
-/// Fork: the Amount of the preset the active photo was given last, remembered on the photo
-/// (`preset.amount`), so it can be changed after other edits, on another day or after a restart.
-/// Right after a preset is applied the slider above (which replaces that undo step, for every
-/// photo it went on) shows instead.
-fn remembered_amount(app: &mut LightcraftApp, ui: &mut egui::Ui) {
-    let Some(id) = app.session.active() else { return };
-    let Some(applied) = app.session.develop_of(id).and_then(|d| d.preset.0.clone()) else { return };
-    if !app.session.presets.iter().any(|p| p.id == applied.id) {
-        return;
-    }
-    let t = Tokens::get(ui.ctx());
-    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 8, bottom: 0 }).show(ui, |ui| {
-        let r = ui.add(
-            egui::Label::new(egui::RichText::new(crate::i18n::tr_format!("Preset: {name}", name = applied.name)).size(11.5).color(t.text_label))
-                .truncate(),
-        );
-        register(ui, "presetAmount:name", r.rect);
-    });
+/// Fork: the preset the active photo was given last (`DevelopSettings::preset`), while the
+/// library still has it: marked in the list, with its Amount slider right under it.
+fn applied_preset(app: &LightcraftApp) -> Option<lightcraft_develop::AppliedPreset> {
+    let applied = app.session.develop_of(app.session.active()?)?.preset.0.clone()?;
+    app.session.presets.iter().any(|p| p.id == applied.id).then_some(applied)
+}
+
+/// The Amount slider under the applied preset's row (`preset.amount`): it can be changed after
+/// other edits, on another day or after a restart; a drag is one undo step.
+fn amount_slider(app: &mut LightcraftApp, ui: &mut egui::Ui, amount: f64) {
     let spec = ControlSpec {
         id: "presetAmount",
         label: "Amount",
@@ -45,76 +37,19 @@ fn remembered_amount(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         decimals: 0,
         track: Track::Plain,
     };
-    let out = slider(ui, &spec, applied.amount * 100.0, true, None);
-    crate::panels::edit::apply_slider_out(app, &spec, out, |app, v| app.run("preset.amount", json!({"amount": v})));
-    divider(ui);
+    let t = Tokens::get(ui.ctx());
+    let r = egui::Frame::NONE.fill(t.tool_active.gamma_multiply(0.5)).inner_margin(egui::Margin { left: 16, right: 0, top: 0, bottom: 4 }).show(
+        ui,
+        |ui| {
+            let out = slider(ui, &spec, amount * 100.0, true, None);
+            crate::panels::edit::apply_slider_out(app, &spec, out, |app, v| app.run("preset.amount", json!({"amount": v})));
+        },
+    );
+    register(ui, "presetAmount:row", r.response.rect);
 }
 
 /// Long edge of preset thumbnails (px).
 const THUMB_EDGE: usize = 128;
-
-/// The preset amount slider may replace only the undo step it created.
-#[derive(Clone)]
-struct AppliedPreset {
-    id: String,
-    amount: f64,
-    selected: Vec<lightcraft_catalog::PhotoId>,
-    active: Option<lightcraft_catalog::PhotoId>,
-    commits: u64,
-}
-
-impl AppliedPreset {
-    fn new(session: &lightcraft_engine::Session, id: String, amount: f64) -> Self {
-        Self { id, amount, selected: session.selection.ids.clone(), active: session.active(), commits: session.commits() }
-    }
-
-    fn is_current(&self, session: &lightcraft_engine::Session) -> bool {
-        self.selected == session.selection.ids && self.active == session.active() && !self.is_stale(session)
-    }
-
-    /// A later edit, undo or redo (on any photo) owns the undo step: the slider may never replace it.
-    fn is_stale(&self, session: &lightcraft_engine::Session) -> bool {
-        !(self.commits == session.commits()
-            && session.interaction.is_none()
-            && session.redo.is_empty()
-            && session
-                .undo
-                .last()
-                .is_some_and(|entry| session.presets.iter().any(|preset| preset.id == self.id && entry.label == format!("Preset: {}", preset.name))))
-    }
-}
-
-/// The preset each photo was given, with its settings right after: the panel marks it while the
-/// photo still has exactly those settings, so it is still marked on coming back to the photo
-/// (issue #2392) and drops once the photo is edited further.
-#[derive(Clone, Default)]
-struct AppliedByPhoto(std::collections::HashMap<lightcraft_catalog::PhotoId, (String, Arc<lightcraft_develop::DevelopSettings>)>);
-
-impl AppliedByPhoto {
-    const ID: &'static str = "preset-applied-by-photo";
-
-    /// Remember `preset` on the photos `preset.apply` just changed (the selection, else the active
-    /// photo; an active photo outside the selection wasn't changed and isn't marked).
-    fn remember(ctx: &egui::Context, session: &lightcraft_engine::Session, preset: &str) {
-        let id = egui::Id::unique(Self::ID);
-        let mut map: Self = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
-        for photo in session.selected() {
-            if let Some(d) = session.develop_of(photo) {
-                map.0.insert(photo, (preset.to_string(), d));
-            }
-        }
-        ctx.data_mut(|d| d.insert_temp(id, map));
-    }
-
-    /// The preset to mark for `photo`: the one it was given, while its settings are unchanged since.
-    fn of(ctx: &egui::Context, session: &lightcraft_engine::Session, photo: Option<lightcraft_catalog::PhotoId>) -> Option<String> {
-        let photo = photo?;
-        let map: Self = ctx.data(|d| d.get_temp(egui::Id::unique(Self::ID)))?;
-        let (preset, then) = map.0.get(&photo)?;
-        let now = session.develop_of(photo)?;
-        (Arc::ptr_eq(then, &now) || **then == *now).then(|| preset.clone())
-    }
-}
 
 /// The Presets panel: the Favorites section of starred presets on top (issue #1999), then the
 /// groups of built-in and user presets, each row applying its preset on click.
@@ -156,45 +91,11 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             }
         });
         divider(ui);
-        // amount slider (applies to the last applied preset)
-        let amt_id = egui::Id::unique("preset-amount");
-        let last: Option<AppliedPreset> = ui.data(|d| d.get_temp(amt_id));
-        if let Some(last) = last.clone().filter(|last| last.is_current(&app.session)) {
-            let spec = ControlSpec {
-                id: "presetAmount",
-                label: "Amount",
-                section: Section::Profile,
-                min: 0.0,
-                max: 200.0,
-                default: 100.0,
-                step: 1.0,
-                decimals: 0,
-                track: Track::Plain,
-            };
-            let out = slider(ui, &spec, last.amount, true, None);
-            if let Some(v) = out.value
-                && app.run("edit.undo", json!({})).is_ok()
-            {
-                // Only replace the most recent preset; never undo intervening edits.
-                if app.run("preset.apply", json!({"id": &last.id, "amount": v})).is_ok() {
-                    AppliedByPhoto::remember(ui.ctx(), &app.session, &last.id);
-                    ui.data_mut(|d| d.insert_temp(amt_id, AppliedPreset::new(&app.session, last.id, v)));
-                } else {
-                    let _ = app.run("edit.redo", json!({}));
-                    ui.data_mut(|d| d.remove::<AppliedPreset>(amt_id));
-                }
-            }
-            divider(ui);
-        } else {
-            if last.is_some_and(|last| last.is_stale(&app.session)) {
-                // kept across a switch to another photo and back (the slider returns with it); gone once
-                // a later edit, undo or redo owns the step
-                ui.data_mut(|d| d.remove::<AppliedPreset>(amt_id));
-            }
-            remembered_amount(app, ui);
-        }
         let active = app.session.active();
-        let marked = AppliedByPhoto::of(ui.ctx(), &app.session, active);
+        let applied = applied_preset(app);
+        let marked = applied.as_ref().map(|a| a.id.clone());
+        // the slider goes under the first row of the applied preset (a starred one is listed twice)
+        let mut slider_shown = false;
         let thumbs = app.ui.preset_thumbs && active.is_some();
         let row_h = if thumbs { 54.0 } else { 26.0 };
         let groups = grouped(ui.ctx(), &app.session.presets);
@@ -289,8 +190,6 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                         }
                     }
                     if resp.clicked() && app.run("preset.apply", json!({"id": pid, "amount": 100})).is_ok() {
-                        AppliedByPhoto::remember(ui.ctx(), &app.session, &pid);
-                        ui.data_mut(|d| d.insert_temp(amt_id, AppliedPreset::new(&app.session, pid.clone(), 100.0)));
                         ui.data_mut(|d| d.remove::<(lightcraft_catalog::PhotoId, Preset, String)>(egui::Id::unique("last-preset-hover")));
                         app.toast(ui.ctx(), crate::i18n::tr_format!("Preset: {name}", name = name));
                     }
@@ -338,6 +237,13 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                             let _ = app.run("preset.delete", json!({"id": pid}));
                         }
                     });
+                    if is_last
+                        && !slider_shown
+                        && let Some(a) = &applied
+                    {
+                        slider_shown = true;
+                        amount_slider(app, ui, a.amount);
+                    }
                 }
                 if end < grp.items.len() {
                     ui.allocate_space(vec2(ui.available_width(), (grp.items.len() - end) as f32 * row_h));
@@ -485,34 +391,5 @@ pub fn cover_uv(r: Rect, size: [usize; 2]) -> Rect {
     } else {
         let f = a / ra;
         Rect::from_min_max(pos2(0.0, (1.0 - f) / 2.0), pos2(1.0, (1.0 + f) / 2.0))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn amount_slider_does_not_undo_a_later_edit() {
-        let mut session = lightcraft_engine::Session::with_demo();
-        let pid = "lc.golden-hour";
-        session.execute("preset.apply", &json!({"id": pid})).unwrap();
-        let state = AppliedPreset::new(&session, pid.into(), 100.0);
-        assert!(state.is_current(&session));
-
-        session.execute("develop.set", &json!({"values": {"light.exposure": 0.75}})).unwrap();
-        assert!(!state.is_current(&session), "a newer edit owns the undo step");
-    }
-
-    #[test]
-    fn amount_slider_does_not_undo_on_another_photo() {
-        let mut session = lightcraft_engine::Session::with_demo();
-        let pid = "lc.golden-hour";
-        session.execute("preset.apply", &json!({"id": pid})).unwrap();
-        let state = AppliedPreset::new(&session, pid.into(), 100.0);
-        let active = session.active();
-        let other = session.visible().iter().copied().find(|id| Some(*id) != active).unwrap();
-        session.execute("library.select", &json!({"ids": [other.0]})).unwrap();
-        assert!(!state.is_current(&session), "the preset belongs to the earlier selection");
     }
 }

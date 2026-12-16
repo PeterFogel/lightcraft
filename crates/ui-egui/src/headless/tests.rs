@@ -1389,7 +1389,8 @@ fn hovering_the_applied_profile_drops_the_last_hover() {
 }
 
 /// The preset applied to a photo is still marked (and its Amount slider back) after visiting
-/// another photo, which shows none (issue #2392); an edit to the photo drops the mark.
+/// another photo, which shows none (issue #2392). Fork: the slider sits right under the preset's
+/// row, and mark and slider stay after a later edit (the photo remembers its preset).
 #[test]
 fn applied_preset_is_marked_again_on_returning_to_the_photo() {
     let mut h = demo([1400.0, 900.0]);
@@ -1409,6 +1410,9 @@ fn applied_preset_is_marked_again_on_returning_to_the_photo() {
     h.settle(SETTLE);
     assert_eq!(marked(&h).as_deref(), Some("preset:lc.warm-glow"));
     assert!(has(&h, "slider:presetAmount"));
+    let rect = |h: &Headless, w: &str| h.app.widgets.iter().find(|(id, _)| id == w).map(|(_, r)| *r).unwrap();
+    let (row, amount) = (rect(&h, "preset:lc.warm-glow"), rect(&h, "presetAmount:row"));
+    assert!(amount.top() >= row.bottom() - 0.5 && amount.top() - row.bottom() < 4.0, "under its row: {row:?} {amount:?}");
     for (photo, want) in [(b, None), (a, Some("preset:lc.warm-glow"))] {
         h.request("engine.execute", json!({"command": "library.select", "params": {"ids": [photo.0]}}), t);
         h.settle(SETTLE);
@@ -1419,7 +1423,8 @@ fn applied_preset_is_marked_again_on_returning_to_the_photo() {
     h.request("engine.execute", json!({"command": "develop.set", "params": {"control": "light.exposure", "value": 0.5}}), t);
     h.settle(SETTLE);
     h.step();
-    assert_eq!(marked(&h), None, "an edit after the preset drops the mark");
+    assert_eq!(marked(&h).as_deref(), Some("preset:lc.warm-glow"), "an edit after the preset keeps the mark");
+    assert!(has(&h, "slider:presetAmount"), "and its slider");
 }
 
 /// A preset applied while the active photo lies outside the selection changes only the

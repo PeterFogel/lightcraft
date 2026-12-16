@@ -3,10 +3,11 @@
 //! ([`lightcraft_develop::AppliedPreset`]). `preset.amount` later moves those controls by what the
 //! new amount changes, measured on the settings from before the preset, so edits made since (on the
 //! same sliders or others) stay. Only numeric controls move with the amount: a profile, a curve or a
-//! mask the preset set stays as it was applied.
+//! mask the preset set stays as it was applied. Another preset replaces it: the first goes to 0 %
+//! before the next is applied ([`without_preset`]), so presets don't add up.
 
 use lightcraft_catalog::{Op, PhotoId};
-use lightcraft_develop::{AppliedPreset, DevelopSettings, Preset, controls};
+use lightcraft_develop::{AppliedPreset, DevelopSettings, Preset, PresetMark, controls};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bad, cmd, has_active};
@@ -14,14 +15,53 @@ use crate::{Result, Session};
 
 /// What `preset.apply` remembers: `amount` (1.0 = 100 %) of `preset`, applied to `before` and giving `after`.
 pub(crate) fn record(preset: &Preset, amount: f64, before: &DevelopSettings, after: &DevelopSettings) -> AppliedPreset {
-    let before = controls::CONTROLS
+    let numbers = controls::CONTROLS
         .iter()
         .filter_map(|c| {
             let (b, a) = (controls::get(before, c.id)?, controls::get(after, c.id)?);
             ((a - b).abs() > 1e-9).then(|| (c.id.to_string(), b))
         })
         .collect();
-    AppliedPreset { id: preset.id.clone(), name: preset.name.clone(), amount, before }
+    // what isn't a number goes back whole when another preset replaces this one
+    let named = |k: &str| preset.settings.get(k).is_some();
+    let (was, is) = (serde_json::to_value(before).unwrap_or_default(), serde_json::to_value(after).unwrap_or_default());
+    let mut restore = serde_json::Map::new();
+    let mut keep = |key: String, pointer: &str| {
+        if let (Some(a), Some(b)) = (was.pointer(pointer), is.pointer(pointer))
+            && a != b
+        {
+            restore.insert(key, json!([a, b]));
+        }
+    };
+    for key in ["treatment", "profile"].into_iter().filter(|k| named(k)) {
+        keep(key.to_string(), &format!("/{key}"));
+    }
+    for curve in ["master", "red", "green", "blue"] {
+        if preset.settings.pointer(&format!("/curve/{curve}")).is_some() {
+            keep(format!("curve.{curve}"), &format!("/curve/{curve}"));
+        }
+    }
+    AppliedPreset { id: preset.id.clone(), name: preset.name.clone(), amount, before: numbers, restore }
+}
+
+/// `d` with what `restore` holds put back ([`AppliedPreset::restore`]), where it is still what the
+/// preset made it (a profile chosen since stays).
+fn put_back(d: DevelopSettings, restore: &serde_json::Map<String, Value>) -> DevelopSettings {
+    if restore.is_empty() {
+        return d;
+    }
+    let Ok(mut v) = serde_json::to_value(&d) else { return d };
+    for (key, pair) in restore {
+        let (Some(before), Some(after)) = (pair.get(0), pair.get(1)) else { continue };
+        let target = match key.split_once('.') {
+            Some((group, field)) => v.get_mut(group).and_then(|g| g.get_mut(field)),
+            None => v.get_mut(key),
+        };
+        if let Some(t) = target.filter(|t| **t == *after) {
+            *t = before.clone();
+        }
+    }
+    serde_json::from_value(v).unwrap_or(d)
 }
 
 /// Photo `id`'s settings with its preset at `amount` (1.0 = 100 %): `None` when it has none, or
@@ -35,7 +75,7 @@ pub fn with_amount(s: &Session, id: PhotoId, amount: f64) -> Option<DevelopSetti
     }
     // the settings the preset was applied to, as far as they matter to it
     let mut base = (*current).clone();
-    base.preset = lightcraft_develop::PresetMark(None);
+    base.preset = PresetMark(None);
     for (k, v) in &applied.before {
         controls::set(&mut base, k, *v);
     }
@@ -48,8 +88,19 @@ pub fn with_amount(s: &Session, id: PhotoId, amount: f64) -> Option<DevelopSetti
             controls::set(&mut next, c.id, (v + b - a).clamp(c.min, c.max));
         }
     }
-    next.preset = lightcraft_develop::PresetMark(Some(AppliedPreset { amount, ..applied }));
+    next.preset = PresetMark(Some(AppliedPreset { amount, ..applied }));
     Some(next)
+}
+
+/// Photo `id`'s settings with the preset it was given last taken off again (its amount at 0, and no
+/// record of it): what another preset replaces it on. `None` when it has none, or the preset is gone.
+pub fn without_preset(s: &Session, id: PhotoId) -> Option<DevelopSettings> {
+    let current = s.develop_of(id)?;
+    let applied = current.preset.0.as_ref()?;
+    let out = if applied.amount == 0.0 { (*current).clone() } else { with_amount(s, id, 0.0)? };
+    let mut out = put_back(out, &applied.restore);
+    out.preset = PresetMark(None);
+    Some(out)
 }
 
 fn set_amount(s: &mut Session, p: &Value) -> Result<Value> {

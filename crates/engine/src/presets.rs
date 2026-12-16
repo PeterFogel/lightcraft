@@ -181,6 +181,10 @@ impl Session {
     /// command and the UI's hover previews and thumbnails share this, so hovering shows exactly what
     /// a click commits, white balance preparation included ([`apply_preset_to_photo`]).
     pub fn preset_applied(&self, id: PhotoId, preset: &Preset, amount: f64) -> Option<DevelopSettings> {
+        // fork: a preset replaces the one the photo was given last (they don't add up)
+        if let Some(without) = crate::cmd::preset_amount::without_preset(self, id) {
+            return self.preset_applied_on(id, preset, &without, amount);
+        }
         let current = self.develop_of(id)?;
         self.preset_applied_on(id, preset, &current, amount)
     }
@@ -812,8 +816,9 @@ mod tests {
     }
 
     /// Issue #2159: a color preset after a B&W one brings the colors back. The treatment and the
-    /// settings the color preset names take its values; a setting it does not name keeps the
-    /// value the B&W preset gave it.
+    /// settings the color preset names take its values. Fork (Peter, 2026-12-16): a preset replaces
+    /// the one before it, so a setting the color preset doesn't name goes back to the photo's value
+    /// from before the B&W preset (upstream kept the B&W preset's value).
     #[test]
     fn a_color_preset_after_a_bw_one_returns_the_colors() {
         let mut s = Session::with_demo();
@@ -824,7 +829,7 @@ mod tests {
         let dv = s.develop_of(s.active().unwrap()).unwrap();
         assert_eq!(dv.treatment, lightcraft_develop::Treatment::Color, "the color preset restores the treatment");
         assert_eq!(dv.light.contrast, 8.0, "the color preset's values, not the B&W preset's");
-        assert_eq!(dv.light.whites, 20.0, "a setting the color preset doesn't name keeps the B&W preset's value");
+        assert_eq!(dv.light.whites, 0.0, "a setting the color preset doesn't name goes back to the photo's own value");
     }
 
     /// A manual edit to a setting a preset does not name survives it, though the preset styles
@@ -909,6 +914,31 @@ mod tests {
         // one undo step per change
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(s.develop_of(id).unwrap().preset.as_ref().map(|p| p.amount), Some(0.5));
+    }
+
+    /// Fork: another preset replaces the one before it instead of adding to it, and the edits made
+    /// in between stay.
+    #[test]
+    fn a_preset_replaces_the_one_before_it() {
+        let mut s = Session::with_demo();
+        let id = s.active().unwrap();
+        let plain = s.develop_of(id).unwrap();
+        s.execute("preset.apply", &json!({"id": "lc.bw-high-contrast"})).unwrap();
+        s.execute("develop.set", &json!({"control": "effects.dehaze", "value": 12.0})).unwrap();
+        s.execute("preset.apply", &json!({"id": "lc.bright-airy"})).unwrap();
+        let replaced = s.develop_of(id).unwrap();
+        // the same as Bright & Airy alone with the in-between edit
+        let mut alone = Session::with_demo();
+        alone.execute("develop.set", &json!({"control": "effects.dehaze", "value": 12.0})).unwrap();
+        alone.execute("preset.apply", &json!({"id": "lc.bright-airy"})).unwrap();
+        let alone = alone.develop_of(alone.active().unwrap()).unwrap();
+        for c in lightcraft_develop::controls::CONTROLS {
+            let (a, b) = (lightcraft_develop::controls::get(&replaced, c.id), lightcraft_develop::controls::get(&alone, c.id));
+            assert!(a.zip(b).is_none_or(|(a, b)| (a - b).abs() < 1e-6), "{}: {a:?} vs {b:?}", c.id);
+        }
+        assert_eq!(replaced.treatment, alone.treatment, "the B&W of the preset before goes too");
+        assert_eq!(replaced.preset.as_ref().map(|p| p.id.as_str()), Some("lc.bright-airy"));
+        assert_ne!(plain.effects.dehaze, replaced.effects.dehaze, "the in-between edit stays");
     }
 
     /// With no import look, a preset's amount moves the named settings from the photo's current

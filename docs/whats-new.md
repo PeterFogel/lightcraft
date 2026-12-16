@@ -122,10 +122,12 @@
   `recipe.makeProfile`, `develop.applyRecipe`.
 
 ### Fork: a preset's Amount stays adjustable
-- A photo remembers the preset it was given last and at what amount. The Presets panel shows its name and an Amount
-  slider whenever that photo is active, also after other edits, on another day or after a restart; moving it changes
-  only what the preset changed, so later edits stay. A profile, curve or mask the preset set stays as applied.
-  Automation: `preset.amount`.
+- A photo remembers the preset it was given last and at what amount. In the Presets panel that preset stays marked
+  with an Amount slider right under it whenever the photo is active, also after other edits, on another day or after
+  a restart; moving it changes only what the preset changed, so later edits stay. A profile, curve or mask the preset
+  set stays as applied. Automation: `preset.amount`.
+- Clicking another preset replaces the one before it instead of adding to it: the first goes back to 0 % (its
+  treatment, profile and curve points too, unless changed since) and the new one goes on; edits made in between stay.
 
 ### Fork: a preview-only raw says so once, over the photo
 - A raw LightCraft can't decode yet keeps its Preview only pill at the top of the loupe, and the Edit and Info panels

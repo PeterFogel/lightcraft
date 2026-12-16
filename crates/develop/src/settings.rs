@@ -245,6 +245,11 @@ pub struct AppliedPreset {
     pub amount: f64,
     /// The photo's values before the preset of the numeric controls it changed (control id → value).
     pub before: std::collections::BTreeMap<String, f64>,
+    /// The photo's treatment, profile and curve points before and after the preset, where it set
+    /// them (settings JSON key → `[before, after]`): what replacing it with another preset puts
+    /// back, unless changed since.
+    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
+    pub restore: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for DevelopSettings {
