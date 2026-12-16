@@ -21,6 +21,7 @@ mod export;
 pub(crate) mod face_detect;
 mod face_models;
 mod face_recognize;
+pub(crate) mod face_retouch;
 pub mod filters;
 mod focus;
 pub mod geocode;
@@ -151,6 +152,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(edit::specs());
         v.extend(library::specs());
         v.extend(develop::specs());
+        v.extend(face_retouch::specs());
         v.extend(match_colors::specs());
         v.extend(match_edited::specs());
         v.extend(color::specs());
