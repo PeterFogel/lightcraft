@@ -50,6 +50,7 @@ fn kind_label(s: &MaskShape) -> (&'static str, Icon) {
         MaskShape::ColorRange { .. } => ("Color Range", Icon::Picker),
         MaskShape::LuminanceRange { .. } => ("Luminance Range", Icon::Sliders),
         MaskShape::DepthRange { .. } => ("Depth Range", Icon::Sliders),
+        MaskShape::Light { .. } => ("Light", Icon::Sun),
         MaskShape::Subject => ("Subject", Icon::Subject),
         MaskShape::Sky => ("Sky", Icon::Sky),
         MaskShape::Background => ("Background", Icon::Subject),
@@ -94,7 +95,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 0, bottom: 10 }).show(ui, |ui| {
         ui.label(egui::RichText::new(crate::i18n::tr("Create New Mask")).color(t.text_dim));
         ui.add_space(6.0);
-        let tiles: [(&str, &str, Icon); 11] = [
+        let tiles: [(&str, &str, Icon); 12] = [
             ("object", "Object", Icon::Subject),
             ("prompt", "Describe", Icon::Subject),
             ("subject", "Subject", Icon::Subject),
@@ -106,6 +107,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             ("luminanceRange", "Luminance", Icon::Sliders),
             ("colorRange", "Color", Icon::Picker),
             ("depthRange", "Depth", Icon::Sliders),
+            ("light", "Light", Icon::Sun),
         ];
         // four 52 pt tiles a row when they and their labels fit, else fewer (wider for a long label)
         let widest = |size: f32| {
@@ -142,6 +144,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                         "object" => start_object(app, ui.ctx(), "new"),
                         "prompt" => start_describe(app, "new"),
                         "depthRange" => new_depth_mask(app, ui.ctx()),
+                        "light" => start_light(app, ui.ctx()),
                         "brush" => {
                             let _ = app.run("tool.brush", json!({"new": true}));
                         }
@@ -685,6 +688,7 @@ fn range_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, comp: usize, shape
         MaskShape::DepthRange { lo, hi, feather, depth } => {
             depth_controls(app, ui, comp, (*lo, *hi, *feather), depth.as_ref());
         }
+        MaskShape::Light { .. } => light_controls(app, ui, comp, shape),
         MaskShape::Object { edge, .. } | MaskShape::Prompt { edge, .. } => {
             // Edge: how crisp the selection's border is (−100 hard … 0 as computed … 100 soft)
             let spec = ControlSpec {
@@ -1045,6 +1049,64 @@ fn new_depth_mask(app: &mut LightcraftApp, ctx: &egui::Context) {
     if let Err(e) = app.run("mask.add", json!({"kind": "depthRange", "name": "Depth"})) {
         app.toast(ctx, e);
     }
+}
+
+/// The Light tile: the next click on the photo places a light there (`develop.relight`). Without
+/// the depth model, its download starts (the click asked for it) and the tile works once it is done.
+fn start_light(app: &mut LightcraftApp, ctx: &egui::Context) {
+    if lightcraft_engine::depth::AVAILABLE && !lightcraft_engine::depth::installed(&app.session) {
+        match app.run("depth.model.download", json!({})) {
+            Ok(_) => app.toast(ctx, crate::i18n::tr("Downloading the depth model (99 MB)… Click Light again when it is done")),
+            Err(e) => app.toast(ctx, e),
+        }
+        return;
+    }
+    app.ui.tool = "light".into();
+    app.toast(ctx, crate::i18n::tr("Click the photo where the light should be · drag its pin to move it"));
+}
+
+/// A Light's controls: how far it reaches, how high above the surface it is (low rakes across the
+/// forms, high lights them from the front), and how much the rest of the photo is dimmed. Its
+/// brightness and colour are the mask's Exposure and Temperature.
+fn light_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, comp: usize, shape: &MaskShape) {
+    let MaskShape::Light { at, height, size, depth } = shape else { return };
+    let t = Tokens::get(ui.ctx());
+    ui.label(egui::RichText::new(crate::i18n::tr("Brightness and colour: Exposure and Temp below")).color(t.text_dim).size(11.5));
+    let spec = |id: &'static str, label: &'static str, default: f64| ControlSpec {
+        id,
+        label,
+        section: Section::Light,
+        min: 0.0,
+        max: 100.0,
+        default,
+        step: 1.0,
+        decimals: 0,
+        track: Track::Plain,
+    };
+    // Reach: 0.05 … 1 long edge; Height: 0 raking (0.02) … 100 frontal (1 long edge)
+    let reach = spec("lightReach", "Reach", 32.0);
+    let out = slider(ui, &reach, ((size - 0.05) / 0.95 * 100.0).clamp(0.0, 100.0), true, None);
+    let (at, height, size, depth) = (*at, *height, *size, depth.clone());
+    apply_slider_out(app, &reach, out, |app, v| {
+        let shape = MaskShape::Light { at, height, size: 0.05 + v / 100.0 * 0.95, depth: depth.clone() };
+        app.run("mask.update", json!({"component": comp, "shape": shape}))
+    });
+    let high = spec("lightHeight", "Height", 23.0);
+    let out = slider(ui, &high, ((height - 0.02) / 0.98 * 100.0).clamp(0.0, 100.0), true, None);
+    apply_slider_out(app, &high, out, |app, v| {
+        let shape = MaskShape::Light { at, height: 0.02 + v / 100.0 * 0.98, size, depth: depth.clone() };
+        app.run("mask.update", json!({"component": comp, "shape": shape}))
+    });
+    ui.label(egui::RichText::new(crate::i18n::tr("Low: from the side · high: from the front")).color(t.text_dim).size(11.0));
+    let dim_now = app
+        .session
+        .active()
+        .and_then(|id| app.session.develop_of(id))
+        .and_then(|d| d.masks.iter().find(|m| m.name == "Relight Ambient").map(|m| m.adjust.exposure))
+        .unwrap_or(0.0);
+    let dim = spec("lightDim", "Dim the Rest", 15.0);
+    let out = slider(ui, &dim, (-dim_now / 2.0 * 100.0).clamp(0.0, 100.0), true, None);
+    apply_slider_out(app, &dim, out, |app, v| app.run("develop.relight", json!({"dim": -v / 100.0 * 2.0})));
 }
 
 /// A Depth Range's controls: the near → far bar with the selected span (drag its ends), Smoothness

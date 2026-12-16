@@ -241,7 +241,7 @@ pub(super) fn region_overlay(
 /// Object at its first click, a Describe mask on what its segmentation found (issue #3049).
 pub(crate) fn component_pin(shape: &MaskShape) -> Option<Point> {
     match shape {
-        MaskShape::Radial { center, .. } => Some(*center),
+        MaskShape::Radial { center, .. } | MaskShape::Light { at: center, .. } => Some(*center),
         MaskShape::Linear { start, end } => Some(Point::new((start.x + end.x) / 2.0, (start.y + end.y) / 2.0)),
         MaskShape::Brush { strokes } => strokes.iter().find(|s| !s.erase).and_then(|s| s.points.first()).copied(),
         MaskShape::Object { hint, seg, .. } => hint.first().copied().or_else(|| seg.as_ref().and_then(seg_center)),
@@ -322,7 +322,30 @@ fn moved_shape(shape: &MaskShape, handle: u8, dn: Point, at: Point, map: &Canvas
             }
             MaskShape::Brush { strokes }
         }
+        MaskShape::Light { at, height, size, depth } => MaskShape::Light { at: mv(at), height, size, depth },
         s => s,
+    }
+}
+
+/// The Light tile's click: a light where the photo is clicked (`develop.relight`), selected.
+fn place_light(app: &mut LightcraftApp, ui: &egui::Ui, resp: &egui::Response, map: &CanvasMap) {
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+    }
+    if resp.clicked()
+        && let Some(q) = resp.interact_pointer_pos()
+    {
+        // (a light lives on the photo as shot, as a new mask's coordinates do)
+        let n = map.for_mask(true).norm(q);
+        app.ui.tool = String::new();
+        match app.run("develop.relight", json!({"at": [n.x, n.y]})) {
+            Ok(r) => {
+                if let Some(id) = r.get("light").and_then(serde_json::Value::as_u64) {
+                    let _ = app.run("mask.select", json!({"id": id}));
+                }
+            }
+            Err(e) => app.toast(ui.ctx(), e),
+        }
     }
 }
 
@@ -393,8 +416,11 @@ pub(super) fn mask_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &eg
             if show_outline {
                 component_outline(ui, p, map, (m.id, ci), &c.shape, sel, &mut grips);
             }
+            // (a Relight ambient's lights are the lights' own: their pins are the lights')
+            let ambient_light = c.invert && matches!(c.shape, MaskShape::Light { .. });
             if app.ui.mask_pins
                 && mode.shows(sel, live)
+                && !ambient_light
                 && let Some(at) = component_pin(&c.shape)
             {
                 let q = map.screen(at);
@@ -426,6 +452,10 @@ pub(super) fn mask_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &eg
     }
     if app.ui.tool == "object" {
         object_tool(app, ui, resp, map, d, &grips);
+        return;
+    }
+    if app.ui.tool == "light" {
+        place_light(app, ui, resp, map);
         return;
     }
     if app.ui.tool == "brush" {

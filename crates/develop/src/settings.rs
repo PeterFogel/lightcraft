@@ -1117,6 +1117,18 @@ pub enum MaskShape {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         depth: Option<crate::SegMask>,
     },
+    /// A virtual light (Relight): a soft point light at `at` (normalized on the photo as shot),
+    /// `height` in front of the surface there and reaching about `size` (both in units of the
+    /// photo's long edge), shading the scene's relief read from the depth map `depth` (stored as
+    /// a Depth Range's is). Its alpha is how much light each point gets: most where the surface
+    /// faces the light, falling off with distance, none on the farthest depths (the sky).
+    Light {
+        at: Point,
+        height: f64,
+        size: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        depth: Option<crate::SegMask>,
+    },
     /// AI / automatic selections, evaluated by a segmenter.
     Subject,
     Sky,
@@ -1260,7 +1272,7 @@ fn visit_shape(shape: &MaskShape, f: &mut impl FnMut(&crate::SegMask)) {
                 f(d);
             }
         }
-        MaskShape::DepthRange { depth: Some(depth), .. } => f(depth),
+        MaskShape::DepthRange { depth: Some(depth), .. } | MaskShape::Light { depth: Some(depth), .. } => f(depth),
         _ => {}
     }
 }
@@ -1283,7 +1295,7 @@ fn visit_shape_mut(shape: &mut MaskShape, f: &mut impl FnMut(&mut crate::SegMask
                 f(d);
             }
         }
-        MaskShape::DepthRange { depth: Some(depth), .. } => f(depth),
+        MaskShape::DepthRange { depth: Some(depth), .. } | MaskShape::Light { depth: Some(depth), .. } => f(depth),
         _ => {}
     }
 }

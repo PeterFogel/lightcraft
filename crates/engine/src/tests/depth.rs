@@ -72,32 +72,51 @@ fn lens_blur_by_depth_focuses_at_the_depth_clicked() {
 }
 
 #[test]
-fn relight_by_depth_lifts_the_near_part_and_darkens_the_far_part_gradually() {
+fn relight_lights_the_side_of_a_form_that_faces_it_and_follows_it() {
     let mut s = Session::with_demo();
     s.segmenter.dir = Some(std::env::temp_dir().join(format!("lc-no-depth-relight-{}", std::process::id())).join("sam3"));
     let id = s.active().unwrap();
-    let grey = std::sync::Arc::new(lightcraft_raster::Rgb32f::from_fn(32, 32, |_, _| [0.18, 0.18, 0.18]));
+    let grey = std::sync::Arc::new(lightcraft_raster::Rgb32f::from_fn(64, 64, |_, _| [0.18, 0.18, 0.18]));
     for l in [crate::media::SourceLevel::Thumb, crate::media::SourceLevel::Preview, crate::media::SourceLevel::Full] {
         s.media.insert_with_info(id, l, grey.clone(), lightcraft_pipeline::SourceInfo::default());
     }
-    assert!(s.execute("develop.relight", &json!({})).is_err(), "without a depth map or the model it is refused");
+    assert!(s.execute("develop.relight", &json!({"at": [0.5, 0.5]})).is_err(), "without a depth map or the model it is refused");
 
-    // nearest at the top, farthest at the bottom
-    let map = SegMask::from_depth(8, &(0..64).map(|i| (i / 8) as f32 / 7.0).collect::<Vec<_>>());
-    s.execute("mask.add", &json!({"kind": "depthRange", "depth": map})).unwrap();
-    let rows = |s: &mut Session| {
-        let img = s.render_now(id, 32, 32).unwrap().image;
-        let row = |y: usize| img.data[y * 32..(y + 1) * 32].iter().map(|p| f64::from(p[1])).sum::<f64>() / 32.0;
-        (row(1), row(16), row(30))
-    };
-    let (top, mid, bottom) = rows(&mut s);
-    s.execute("develop.relight", &json!({"near": 0.5, "far": -0.5, "depth": 0.5})).unwrap();
-    let (top2, mid2, bottom2) = rows(&mut s);
-    assert!(top2 > top + 3.0, "near lighter: {top} → {top2}");
-    assert!(bottom2 < bottom - 3.0, "far darker: {bottom} → {bottom2}");
-    assert!((mid2 - mid).abs() < (top2 - top).min(bottom - bottom2), "the middle changes less: {mid} → {mid2}");
+    // a dome in the middle (nearest at its top), a far wall around it, sky at the top edge
+    let side = 48;
+    let dome: Vec<f32> = (0..side * side)
+        .map(|i| {
+            let (x, y) = ((i % side) as f32 / side as f32 - 0.5, (i / side) as f32 / side as f32 - 0.5);
+            if y < -0.4 {
+                return 1.0;
+            }
+            let r2 = (x * x + y * y) / 0.09;
+            if r2 < 1.0 { 0.6 - 0.6 * (1.0 - r2).sqrt() } else { 0.6 }
+        })
+        .collect();
+    s.execute("mask.add", &json!({"kind": "depthRange", "depth": SegMask::from_depth(side, &dome)})).unwrap();
+    let img = |s: &mut Session| s.render_now(id, 64, 64).unwrap().image;
+    let at = |img: &lightcraft_raster::Image<[u8; 4]>, x: usize, y: usize| f64::from(img.data[y * 64 + x][1]);
+    let before = img(&mut s);
+    // a light low on the dome's left
+    let r = s.execute("develop.relight", &json!({"at": [0.3, 0.5], "height": 0.1, "warmth": 0, "dim": -0.3})).unwrap();
+    let lit = img(&mut s);
+    let (left, right) = (at(&lit, 22, 32), at(&lit, 42, 32));
+    assert!(left > at(&before, 22, 32) + 3.0, "the side facing the light gets lighter");
+    assert!(left > right + 3.0, "the side facing the light is lighter than the side away from it: {left} vs {right}");
+    assert!(at(&lit, 32, 1) < at(&before, 32, 1) + 1.0, "the sky gets no light");
 
-    s.execute("develop.relight", &json!({"near": 0.3, "far": 0.0})).unwrap();
-    let names: Vec<String> = s.develop_of(id).unwrap().masks.iter().map(|m| m.name.clone()).filter(|n| n.starts_with("Relight")).collect();
-    assert_eq!(names, ["Relight Near"], "running it again replaces its masks; one with nothing to do is left out");
+    // moved to the right, the sides swap; the ambient follows
+    let light = r["light"].as_u64().unwrap();
+    s.execute("develop.relight", &json!({"light": light, "at": [0.7, 0.5]})).unwrap();
+    let moved = img(&mut s);
+    assert!(at(&moved, 42, 32) > at(&moved, 22, 32) + 3.0, "the light moved with it");
+    let d = s.develop_of(id).unwrap();
+    let ambient = d.masks.iter().find(|m| m.name == "Relight Ambient").unwrap();
+    let MaskShape::Light { at: a, .. } = &ambient.components[0].shape else { panic!("the ambient holds the light") };
+    assert!(a.x > 0.6, "the ambient's hole moved with the light");
+
+    // deleting the light takes the ambient with it
+    s.execute("mask.delete", &json!({"id": light})).unwrap();
+    assert!(s.develop_of(id).unwrap().masks.iter().all(|m| m.name != "Relight Ambient"), "no ambient without lights");
 }

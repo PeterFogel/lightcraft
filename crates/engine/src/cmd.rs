@@ -47,7 +47,7 @@ pub mod previews;
 mod print;
 mod query;
 pub mod recheck;
-mod relight;
+pub(crate) mod relight;
 pub mod reload;
 pub mod similar;
 mod slideshow;

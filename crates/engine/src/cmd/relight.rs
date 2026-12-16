@@ -1,91 +1,173 @@
-//! Relight by Depth: light the near part of the photo and the far part separately, from the photo's
-//! depth map, as two ordinary masks the Masking panel can change or delete.
+//! Relight: place virtual lights on the photo and paint the scene with them.
 //!
-//! - **Relight Near**: strongest at the photo's nearest depth, fading out linearly by the depth
-//!   where the photo divides into near and far ([`crate::depth::split`], or `depth`).
-//! - **Relight Far**: nothing up to that depth, then growing linearly to the photo's farthest.
+//! Each light is an ordinary mask ("Light 1", "Light 2", …) whose one component is a Light shape
+//! (`lightcraft_pipeline::relight`): a soft point light over the scene's relief, read from the
+//! photo's depth map, so the side of a form that faces the light gets more of it and the light
+//! falls off with distance. The mask's Exposure is the light's brightness and its Temperature its
+//! colour; "Only on Subject" intersects it with the photo's subject.
 //!
-//! Each gets its own Exposure and Temperature, so a subject can be lifted a little and a busy
-//! background calmed, or a warm foreground set against a cooler distance. Between the two the
-//! light changes gradually with depth, and the masks' edges follow the photo's (Depth Range
-//! masks snap the map's soft edges to the picture's).
-//!
-//! Running it again replaces the two masks it made before.
+//! "Dim the Rest" is one more mask, "Relight Ambient": everything the lights leave out, a little
+//! darker, so the light reads through contrast rather than brightness alone. Its components
+//! follow the lights: whenever the photo's settings change, it is rebuilt from the Light masks
+//! ([`sync_ambient`]), so moving or deleting a light moves or removes its hole in the ambient.
 
-use lightcraft_develop::{LocalAdjustments, Mask, MaskComponent, MaskOp, MaskShape, SegMask};
+use lightcraft_develop::{DevelopSettings, LocalAdjustments, Mask, MaskComponent, MaskOp, MaskShape};
+use lightcraft_geom::Point;
 use serde_json::{Value, json};
 
-use super::{CommandSpec, bad, cmd, f64_or, has_selection};
+use super::{CommandSpec, bad, cmd, has_active};
 use crate::{Result, Session};
 
-/// The names of the masks this command makes (and replaces when it runs again).
-pub(crate) const NEAR: &str = "Relight Near";
-pub(crate) const FAR: &str = "Relight Far";
+/// The name of the mask that dims what the lights leave out.
+pub(crate) const AMBIENT: &str = "Relight Ambient";
 /// The history label of this command's edits.
-const LABEL: &str = "Relight by Depth";
+const LABEL: &str = "Relight";
+/// A new light's defaults: brightness (EV), warmth (Temperature), reach and height above the
+/// surface (long edges), and how much the rest is dimmed (EV).
+const BRIGHTNESS: f64 = 0.6;
+const WARMTH: f64 = 12.0;
+pub(crate) const SIZE: f64 = 0.35;
+pub(crate) const HEIGHT: f64 = 0.25;
+const DIM: f64 = -0.3;
 
-/// The two masks' shapes for a photo whose depth map is `map`, dividing at depth `at`.
-fn shapes(map: &SegMask, at: f64) -> (MaskShape, MaskShape) {
-    let at = at.clamp(0.02, 0.98);
-    // (Depth Range falls off linearly over `feather` past each end: a range that is a single
-    // point at one end of the depths, with the division as its feather, is a ramp to it)
-    let near = MaskShape::DepthRange { lo: 0.0, hi: 0.0, feather: at, depth: Some(map.clone()) };
-    let far = MaskShape::DepthRange { lo: 1.0, hi: 1.0, feather: 1.0 - at, depth: Some(map.clone()) };
-    (near, far)
+fn is_light(m: &Mask) -> bool {
+    m.name != AMBIENT && m.components.iter().any(|c| matches!(c.shape, MaskShape::Light { .. }))
 }
 
-fn component(shape: MaskShape) -> MaskComponent {
-    MaskComponent { name: None, op: MaskOp::Add, invert: false, shape }
+/// Rebuild "Relight Ambient" from the photo's lights: every light's shape, inverted, intersected
+/// (what no light reaches). Without lights it goes. A photo without it is left alone.
+pub(crate) fn sync_ambient(d: &mut DevelopSettings) {
+    let Some(at) = d.masks.iter().position(|m| m.name == AMBIENT) else { return };
+    let lights: Vec<MaskShape> = d
+        .masks
+        .iter()
+        .filter(|m| is_light(m) && m.visible)
+        .flat_map(|m| m.components.iter())
+        .filter(|c| matches!(c.shape, MaskShape::Light { .. }))
+        .map(|c| c.shape.clone())
+        .collect();
+    if lights.is_empty() {
+        d.masks.remove(at);
+        return;
+    }
+    let components: Vec<MaskComponent> = lights
+        .into_iter()
+        .enumerate()
+        .map(|(i, shape)| MaskComponent { name: None, op: if i == 0 { MaskOp::Add } else { MaskOp::Intersect }, invert: true, shape })
+        .collect();
+    if d.masks[at].components != components {
+        d.masks[at].components = components;
+    }
+}
+
+/// `[x, y]` under `key`.
+fn point(p: &Value, key: &str) -> Option<Point> {
+    let a = p.get(key)?.as_array()?;
+    let (x, y) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
+    (x.is_finite() && y.is_finite()).then(|| Point::new(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)))
 }
 
 fn relight(s: &mut Session, p: &Value) -> Result<Value> {
     const C: &str = "develop.relight";
-    let near_ev = f64_or(p, "near", 0.25).clamp(-2.0, 2.0);
-    let far_ev = f64_or(p, "far", -0.25).clamp(-2.0, 2.0);
-    let near_temp = f64_or(p, "nearTemp", 0.0).clamp(-100.0, 100.0);
-    let far_temp = f64_or(p, "farTemp", 0.0).clamp(-100.0, 100.0);
-    let at = p.get("depth").and_then(Value::as_f64).filter(|v| v.is_finite());
-    let ids = s.targets(p)?;
-    let mut ops = Vec::new();
-    let mut photos = Vec::new();
-    for id in &ids {
-        let map = crate::depth::depth_map(s, *id)?;
-        let split = at.unwrap_or_else(|| crate::depth::split(&map));
-        let (near, far) = shapes(&map, split);
-        let Some(own) = s.develop_of(*id) else { return Err(bad(C, format!("no such photo: {}", id.0))) };
-        let mut d = (*own).clone();
-        d.masks.retain(|m| m.name != NEAR && m.name != FAR);
-        for (name, shape, exposure, temp) in [(NEAR, near, near_ev, near_temp), (FAR, far, far_ev, far_temp)] {
-            if exposure == 0.0 && temp == 0.0 {
-                continue;
+    let id = s.active().ok_or_else(|| bad(C, "no active photo"))?;
+    let Some(own) = s.develop_of(id) else { return Err(bad(C, "no such photo")) };
+    let mut d = (*own).clone();
+    let num = |k: &str| p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
+    let light = match p.get("light").and_then(Value::as_u64) {
+        // change a light: only what is given
+        Some(mid) => {
+            let mid = u32::try_from(mid).map_err(|_| bad(C, "no such light"))?;
+            let m = d.masks.iter_mut().find(|m| m.id == mid && is_light(m)).ok_or_else(|| bad(C, format!("no light {mid} on this photo")))?;
+            for c in &mut m.components {
+                if let MaskShape::Light { at, height, size, .. } = &mut c.shape {
+                    if let Some(q) = point(p, "at") {
+                        *at = q;
+                    }
+                    if let Some(v) = num("height") {
+                        *height = v.clamp(0.01, 2.0);
+                    }
+                    if let Some(v) = num("size") {
+                        *size = v.clamp(0.02, 3.0);
+                    }
+                }
             }
+            if let Some(v) = num("brightness") {
+                m.adjust.exposure = v.clamp(-2.0, 2.0);
+            }
+            if let Some(v) = num("warmth") {
+                m.adjust.temp = v.clamp(-100.0, 100.0);
+            }
+            mid
+        }
+        // only Dim the Rest
+        None if point(p, "at").is_none() && num("dim").is_some() => 0,
+        // a new light where asked
+        None => {
+            let at = point(p, "at").ok_or_else(|| bad(C, "`at` [x, y] (where to place the light) is needed"))?;
+            let depth = crate::depth::depth_map(s, id)?;
+            let mut components = vec![MaskComponent {
+                name: None,
+                op: MaskOp::Add,
+                invert: false,
+                shape: MaskShape::Light {
+                    at,
+                    height: num("height").unwrap_or(HEIGHT).clamp(0.01, 2.0),
+                    size: num("size").unwrap_or(SIZE).clamp(0.02, 3.0),
+                    depth: Some(depth),
+                },
+            }];
+            if p.get("subject").and_then(Value::as_bool).unwrap_or(false) {
+                s.segmenter.require_model()?;
+                components.push(MaskComponent { name: None, op: MaskOp::Intersect, invert: false, shape: MaskShape::Subject });
+            }
+            let n = d.masks.iter().filter(|m| is_light(m)).count() + 1;
             let mid = d.next_mask_id();
             d.masks.push(Mask {
                 id: mid,
-                name: name.into(),
-                components: vec![component(shape)],
-                adjust: LocalAdjustments { exposure, temp, ..Default::default() },
+                name: format!("Light {n}"),
+                components,
+                adjust: LocalAdjustments {
+                    exposure: num("brightness").unwrap_or(BRIGHTNESS).clamp(-2.0, 2.0),
+                    temp: num("warmth").unwrap_or(WARMTH).clamp(-100.0, 100.0),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            mid
+        }
+    };
+    // Dim the Rest: asked for, or the first light's default
+    let has_ambient = d.masks.iter().any(|m| m.name == AMBIENT);
+    let dim = num("dim").or((!has_ambient && p.get("light").is_none()).then_some(DIM));
+    if let Some(dim) = dim.map(|v| v.clamp(-2.0, 0.0)) {
+        if dim == 0.0 {
+            d.masks.retain(|m| m.name != AMBIENT);
+        } else if let Some(m) = d.masks.iter_mut().find(|m| m.name == AMBIENT) {
+            m.adjust.exposure = dim;
+        } else {
+            let mid = d.next_mask_id();
+            d.masks.push(Mask {
+                id: mid,
+                name: AMBIENT.into(),
+                adjust: LocalAdjustments { exposure: dim, ..Default::default() },
                 ..Default::default()
             });
         }
-        photos.push(json!({"id": id.0, "depth": (split * 1000.0).round() / 1000.0}));
-        ops.extend(s.develop_op(*id, d, LABEL));
     }
-    let n = ops.len();
-    if n > 0 {
-        s.commit(LABEL, lightcraft_catalog::Op::Batch { ops })?;
-    }
-    Ok(json!({"changed": n, "photos": photos}))
+    sync_ambient(&mut d);
+    let ambient = d.masks.iter().find(|m| m.name == AMBIENT).map(|m| m.id);
+    s.set_develop(id, d, LABEL)?;
+    Ok(json!({"light": (light > 0).then_some(light), "ambient": ambient}))
 }
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![cmd!(
         "develop.relight",
-        "Relight by Depth",
+        "Relight",
         ["Photo", "Color & Retouch"],
         None,
-        "{ids?, near?: EV −2..2 (default +0.25), far?: EV −2..2 (default −0.25), nearTemp?: −100..100 (0), farTemp?: −100..100 (0), depth?: 0 nearest … 1 farthest (default: where the photo divides into near and far)} — from each selected photo's depth map, a \"Relight Near\" mask (strongest at the nearest depth, fading out by `depth`) and a \"Relight Far\" mask (from `depth`, strongest at the farthest) with those Exposure and Temperature values, so the light changes gradually with depth; a mask with nothing to do is left out; running it again replaces both; one undo step; needs the depth model (`depth.model.download`) unless the photo already holds a depth map → {changed, photos: [{id, depth}]}",
-        has_selection,
+        "{at?: [x, y] (normalized, where to place a new light), light?: mask id (change that light instead: only what is given; neither: only `dim`), brightness?: EV −2..2 (new: +0.6), warmth?: Temperature −100..100 (new: +12), size?: reach in long edges 0.02..3 (new: 0.35), height?: above the surface in long edges, low rakes across the forms, high lights them from the front (new: 0.25), dim?: EV −2..0 for everything the lights leave out (the first light: −0.3; 0 removes it), subject?: bool (new light only on the subject; needs SAM 3)} — a virtual light over the scene's relief read from the depth map: a \"Light N\" mask whose Light component shades the side of forms facing it, falling off with distance and leaving the sky; Exposure is its brightness, Temperature its colour; a \"Relight Ambient\" mask dims what the lights leave out and follows them as they move; one undo step; needs the depth model (`depth.model.download`) unless the photo already holds a depth map → {light: mask id, ambient: mask id?}",
+        has_active,
         relight
     )]
 }

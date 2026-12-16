@@ -326,8 +326,11 @@ pub fn shape_alpha(shape: &MaskShape, frame: &Frame, w: usize, h: usize, img: &R
                 out = depth_plane(&grid, frame, w, h, img, |d| lightcraft_develop::depth_alpha(d, lo, hi, f));
             }
         }
-        // (a Depth Range without a depth map selects nothing)
-        MaskShape::DepthRange { .. } | MaskShape::Landscape { .. } => {}
+        MaskShape::Light { at, height, size, depth: Some(depth) } => {
+            out = crate::relight::light_plane(depth, frame, w, h, img, &crate::relight::Light { at: *at, height: *height, size: *size });
+        }
+        // (a Depth Range or a Light without a depth map selects nothing)
+        MaskShape::DepthRange { .. } | MaskShape::Light { .. } | MaskShape::Landscape { .. } => {}
     }
     out
 }
@@ -504,6 +507,18 @@ impl SegGrid {
         let top = at(x0, y0) * (1.0 - tx) + at(x0 + 1, y0) * tx;
         let bot = at(x0, y0 + 1) * (1.0 - tx) + at(x0 + 1, y0 + 1) * tx;
         top * (1.0 - ty) + bot * ty
+    }
+
+    /// The rectangle of the photo the grid covers (normalized).
+    pub(crate) fn rect(&self) -> [f64; 4] {
+        self.r
+    }
+
+    /// A grid over the same rectangle holding `depths` (0..1, row by row) instead, read back by
+    /// [`SegGrid::depths`] and [`depth_plane`] as this one's depths are.
+    pub(crate) fn with_depths(&self, depths: &[f32]) -> SegGrid {
+        let logits = depths.iter().map(|d| (d.clamp(0.0, 1.0) - 0.5) * lightcraft_develop::DEPTH_SPAN).collect();
+        SegGrid { logits, side: self.side, r: self.r }
     }
 
     /// The map's depths (0 nearest … 1 farthest), row by row, and its side.
