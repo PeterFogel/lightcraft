@@ -55,6 +55,10 @@ impl DevelopSettings {
             optics.insert("ai_defringe".into(), Value::from(self.optics.ai_defringe));
             optics.insert("ai_defringe_on".into(), serde_json::json!(self.optics.ai_defringe_on));
         }
+        // Color Cast is left out at its default too: a paste from a photo without it must take it off
+        if let (Some(o), Ok(cast)) = (v.as_object_mut(), serde_json::to_value(self.cast)) {
+            o.entry("cast").or_insert(cast);
+        }
         v
     }
 

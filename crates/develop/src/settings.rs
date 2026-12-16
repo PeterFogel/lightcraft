@@ -184,6 +184,12 @@ pub struct DevelopSettings {
     /// their JSON and `hash64` (and every cached preview stays valid).
     #[serde(skip_serializing_if = "ColorCast::is_default")]
     pub cast: ColorCast,
+    /// The faces Color Cast's skin protection keeps to, as `[x0, y0, x1, y1]` fractions of the upright, uncropped
+    /// photo: `None` until they were looked for (every skin-coloured area is protected), empty when the photo has
+    /// none (nothing is). A fact of this photo, not of a look, so copying settings, presets and Match Edited Photos
+    /// leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cast_people: Option<Vec<[f32; 4]>>,
     pub effects: Effects,
     pub vignette: Vignette,
     pub grain: Grain,
@@ -221,6 +227,7 @@ impl Default for DevelopSettings {
             bw_mix: BwMix::default(),
             grading: ColorGrading::default(),
             cast: ColorCast::default(),
+            cast_people: None,
             effects: Effects::default(),
             vignette: Vignette::default(),
             grain: Grain::default(),
@@ -619,6 +626,9 @@ pub struct ColorCast {
     pub shadows: CastShift,
     pub midtones: CastShift,
     pub highlights: CastShift,
+    /// Where the shadows end and the highlights begin, −100..100: above 0 more of the photo counts as highlights,
+    /// below 0 more as shadows.
+    pub balance: f64,
     pub skin: f64,
 }
 

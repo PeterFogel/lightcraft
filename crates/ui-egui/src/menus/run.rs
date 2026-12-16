@@ -903,6 +903,11 @@ fn ui_commands_5(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             app.ui.hdr_visualize = p.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.hdr_visualize);
             Ok(json!({"on": app.ui.hdr_visualize}))
         }
+        "view.visualizeCast" => {
+            // {on?}; no params toggles. Shown while the Edit panel is open.
+            app.ui.cast_visualize = p.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.cast_visualize);
+            Ok(json!({"on": app.ui.cast_visualize}))
+        }
         "view.softProof" => view_soft_proof_command(app, id, p),
         "view.histogram" => {
             app.ui.histogram = !app.ui.histogram;

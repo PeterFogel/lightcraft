@@ -668,11 +668,23 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
                 },
                 None => {}
             }
-            let e = look(fp, p_lut.as_ref(), e, hdr, exact, srgb);
+            let e = look(fp, p_lut.as_ref(), e, cast_reach(fp, x, y), hdr, exact, srgb);
             *px = store(vx_u + x, vy_u + y, warn.unwrap_or(e));
         }
     });
     out
+}
+
+/// How much of Color Cast's skin protection reaches output pixel `(x, y)` (1 where it keeps to no faces).
+#[inline]
+fn cast_reach(fp: &FinishParams, x: usize, y: usize) -> f32 {
+    match &fp.cast {
+        Some(c) if c.people.is_some() => {
+            let n = fp.out_to_norm.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5));
+            c.reach(n.x as f32, n.y as f32)
+        }
+        _ => 1.0,
+    }
 }
 
 /// The look on the encoded colour: the LUT profile, then Color Cast ([`crate::cast`]), which also sees the colour
@@ -682,6 +694,7 @@ fn look(
     fp: &FinishParams,
     p_lut: Option<&(std::sync::Arc<crate::lut::Lut3d>, f32)>,
     e: [f32; 3],
+    reach: f32,
     hdr: bool,
     exact: bool,
     srgb: &[f32; SRGB_LUT_N + 1],
@@ -701,6 +714,7 @@ fn look(
         None => e,
     };
     match &fp.cast {
+        Some(ops) if reach < 1.0 => cast_encoded(&ops.at(reach), fp, e, pre_lut, hdr, exact, srgb),
         Some(ops) => cast_encoded(ops, fp, e, pre_lut, hdr, exact, srgb),
         None => e,
     }

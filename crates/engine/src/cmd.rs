@@ -8,6 +8,7 @@ mod activity;
 mod aidefringe;
 mod before;
 pub(crate) mod browse;
+mod cast_faces;
 mod color;
 pub(crate) mod convert;
 mod cull;
@@ -152,6 +153,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(develop::specs());
         v.extend(match_edited::specs());
         v.extend(color::specs());
+        v.extend(cast_faces::specs());
         v.extend(curves::specs());
         v.extend(masks::specs());
         v.extend(organize::specs());

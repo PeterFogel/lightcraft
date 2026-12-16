@@ -104,7 +104,13 @@ const FIELDS: &[(&str, usize)] = &[
     ("CAST_COOL", 1),
     ("CAST_SHIFT", 6),
     ("CAST_SKIN", 1),
+    ("CAST_BALANCE", 1),
     ("CAST_FROM", 9),
+    // the faces skin protection keeps to (`cast::People`: count, ellipses; 0 faces = every skin-coloured area),
+    // and output pixel → fractions of the upright, uncropped photo (`FinishParams::out_to_norm`)
+    ("CAST_PEOPLE_N", 1),
+    ("CAST_PEOPLE", 4 * lightcraft_pipeline::cast::MAX_PEOPLE),
+    ("CAST_AFF", 6),
     // soft proofing (matrix proofs; `ProofParams`): working → proof RGB, its luma, proof → output, warnings
     ("PROOF", 1),
     ("PROOF_M", 9),
@@ -353,7 +359,13 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
         p.f("CAST_COOL", c.cool);
         p.fs("CAST_SHIFT", c.shift.as_flattened());
         p.f("CAST_SKIN", c.skin);
+        p.f("CAST_BALANCE", c.balance);
         p.fs("CAST_FROM", fp.from_out.as_flattened());
+        if let Some(people) = c.people.filter(|_| c.skin > 0.0) {
+            p.u("CAST_PEOPLE_N", people.n as u32);
+            p.fs("CAST_PEOPLE", people.ellipses.as_flattened());
+            p.fs("CAST_AFF", &fp.out_to_norm.0.map(|v| v as f32));
+        }
     }
     if let Some(pp) = fp.proof.as_ref().filter(|pp| pp.table.is_none()) {
         p.b("PROOF", true);

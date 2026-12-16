@@ -636,3 +636,31 @@ fn cast_auto_measures_each_selected_photo() {
     s.execute("edit.undo", &json!({})).unwrap();
     assert!(cast(&s, 0).is_default() && cast(&s, 1).is_default(), "one undo takes both back");
 }
+
+/// Protect Skin on Faces keeps protection to a photo's face regions; a photo without regions and no detector is
+/// left out and says why; `everywhere` goes back to protecting by colour alone.
+#[test]
+fn cast_faces_keeps_skin_protection_to_face_regions() {
+    let mut s = demo();
+    let ids: Vec<lightcraft_catalog::PhotoId> = s.visible_cloned().into_iter().take(2).collect();
+    let mut meta = s.catalog.photo(ids[0]).unwrap().meta.clone();
+    meta.regions.push(lightcraft_meta::Region {
+        rect: lightcraft_geom::Rect { x0: 0.4, y0: 0.2, x1: 0.5, y1: 0.35 },
+        kind: lightcraft_meta::RegionKind::Face,
+        name: None,
+        description: None,
+    });
+    s.catalog.apply(lightcraft_catalog::Op::SetMeta { id: ids[0], meta: Box::new(meta) }).unwrap();
+    let all: Vec<u64> = ids.iter().map(|i| i.0).collect();
+    s.execute("library.select", &json!({"ids": all, "active": ids[0].0})).unwrap();
+    let r = s.execute("develop.castFaces", &json!({})).unwrap();
+    assert_eq!(r["changed"], 1, "{r}");
+    let told = r["needDetector"] == 1 || r["photos"].as_array().unwrap().iter().any(|p| p["id"] == ids[1].0 && p["error"].is_string());
+    assert!(told, "the photo without faces says it needs the detector: {r}");
+    let d = s.develop_of(ids[0]).unwrap();
+    assert_eq!(d.cast_people.as_ref().map(Vec::len), Some(1));
+    assert!(d.cast.skin > 0.0, "asking for it on the faces turns protection on");
+    assert!(s.develop_of(ids[1]).unwrap().cast_people.is_none());
+    s.execute("develop.castFaces", &json!({"ids": [ids[0].0], "everywhere": true})).unwrap();
+    assert!(s.develop_of(ids[0]).unwrap().cast_people.is_none());
+}

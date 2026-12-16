@@ -33,6 +33,42 @@ pub const SKIN_NATURAL: f32 = 60.0;
 /// back at 100.
 pub const SKIN_PULL: f32 = 0.4;
 
+/// Faces skin protection keeps to; a group photo past this many protects the first ones.
+pub const MAX_PEOPLE: usize = 8;
+/// How far past a face's own ellipse protection fades out, in ellipse sizes.
+pub const PEOPLE_FADE: f32 = 1.8;
+
+/// Where skin protection reaches: an ellipse over each face, set a little low so it takes in the neck, as
+/// `(centre x, centre y, radius x, radius y)` in fractions of the upright, uncropped photo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct People {
+    pub n: usize,
+    pub ellipses: [[f32; 4]; MAX_PEOPLE],
+}
+
+impl People {
+    /// From face rects `[x0, y0, x1, y1]` (fractions of the upright, uncropped photo).
+    pub fn new(faces: &[[f32; 4]]) -> People {
+        let mut ellipses = [[0.0; 4]; MAX_PEOPLE];
+        let mut n = 0;
+        for f in faces.iter().filter(|f| f.iter().all(|v| v.is_finite()) && f[2] > f[0] && f[3] > f[1]).take(MAX_PEOPLE) {
+            let (w, h) = (f[2] - f[0], f[3] - f[1]);
+            ellipses[n] = [(f[0] + f[2]) * 0.5, f[1] + 0.6 * h, 0.75 * w, 0.85 * h];
+            n += 1;
+        }
+        People { n, ellipses }
+    }
+
+    /// How much of skin protection reaches the point `(x, y)` (fractions of the upright, uncropped photo), 0..1.
+    #[inline]
+    pub fn weight(&self, x: f32, y: f32) -> f32 {
+        self.ellipses[..self.n].iter().fold(0.0f32, |w, e| {
+            let d = ((x - e[0]) / e[2]).hypot((y - e[1]) / e[3]);
+            w.max(1.0 - smooth(1.0, PEOPLE_FADE, d))
+        })
+    }
+}
+
 /// The parameters of the stage, resolved once per render; `None` from [`CastOps::new`] when it changes nothing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CastOps {
@@ -41,8 +77,12 @@ pub struct CastOps {
     pub cool: f32,
     /// OkLab `(a, b)` shift of the shadows, midtones and highlights.
     pub shift: [[f32; 2]; 3],
+    /// Balance of the ranges, −1..1 ([`zones_at`]).
+    pub balance: f32,
     /// Skin protection, 0..1.
     pub skin: f32,
+    /// The faces it keeps to; `None`: every skin-coloured area.
+    pub people: Option<People>,
 }
 
 fn scale(v: f64) -> f32 {
@@ -77,8 +117,18 @@ fn hue_weight(h: f32, (centre, half): (f32, f32)) -> f32 {
 /// Shadows, midtones and highlights weights of OkLab lightness `l` (they sum to 1).
 #[inline]
 pub fn zones(l: f32) -> [f32; 3] {
-    let s = 1.0 - smooth(0.2, 0.55, l);
-    let h = smooth(0.5, 0.85, l);
+    zones_at(l, 0.0)
+}
+
+/// How far Balance at ±100 moves the ranges' borders, in OkLab lightness.
+pub const BALANCE_SHIFT: f32 = 0.15;
+
+/// [`zones`] with the borders moved by `balance` (−1..1): above 0 more counts as highlights, below 0 as shadows.
+#[inline]
+pub fn zones_at(l: f32, balance: f32) -> [f32; 3] {
+    let o = balance * BALANCE_SHIFT;
+    let s = 1.0 - smooth(0.2 - o, 0.55 - o, l);
+    let h = smooth(0.5 - o, 0.85 - o, l);
     [s, (1.0 - s - h).max(0.0), h]
 }
 
@@ -104,10 +154,29 @@ impl CastOps {
             warm: scale(c.warm),
             cool: scale(c.cool),
             shift: [shift(&c.shadows), shift(&c.midtones), shift(&c.highlights)],
+            balance: if c.balance.is_finite() { (c.balance / 100.0).clamp(-1.0, 1.0) as f32 } else { 0.0 },
             skin: if c.skin.is_finite() { (c.skin / 100.0).clamp(0.0, 1.0) as f32 } else { 0.0 },
+            people: s.cast_people.as_deref().map(People::new),
         };
+        // faces were looked for and there are none: nothing to protect
+        let ops = if ops.people.is_some_and(|p| p.n == 0) { CastOps { skin: 0.0, people: None, ..ops } } else { ops };
         let idle = ops.warm == 0.0 && ops.cool == 0.0 && ops.shift.iter().all(|s| s[0] == 0.0 && s[1] == 0.0) && ops.skin == 0.0;
         (!idle).then_some(ops)
+    }
+
+    /// How much of skin protection reaches the point `(x, y)` (fractions of the upright, uncropped photo).
+    #[inline]
+    pub fn reach(&self, x: f32, y: f32) -> f32 {
+        match &self.people {
+            Some(p) if self.skin > 0.0 => p.weight(x, y),
+            _ => 1.0,
+        }
+    }
+
+    /// The stage where `reach` ([`Self::reach`]) of skin protection reaches.
+    #[inline]
+    pub fn at(&self, reach: f32) -> CastOps {
+        CastOps { skin: self.skin * reach.clamp(0.0, 1.0), ..*self }
     }
 
     /// The stage on OkLab `lab`, with `pre` the OkLab colour before the profile (`lab` itself without one).
@@ -119,7 +188,7 @@ impl CastOps {
         let f = 1.0 + self.warm * hue_weight(h, WARM_HUE) + self.cool * hue_weight(h, COOL_HUE);
         let (mut a2, mut b2) = (a * f, b * f);
         // the tonal ranges' cast, fading out towards black so black stays black
-        let z = zones(l);
+        let z = zones_at(l, self.balance);
         let k0 = smooth(0.0, 0.12, l);
         for (w, s) in z.iter().zip(&self.shift) {
             a2 += s[0] * w * k0;
@@ -343,6 +412,40 @@ mod tests {
             }
             assert!(chroma(o.apply(lab, lab)) < chroma(lab) * 0.5, "the cast mostly goes: {lab:?}");
         }
+    }
+
+    /// Balance above 0 hands more of the photo to the highlights: a light grey takes more of a highlights shift.
+    #[test]
+    fn balance_moves_the_border_of_the_ranges() {
+        let grey = lch(0.7, 0.0, 0.0);
+        let shift = |balance: f64| {
+            let o = ops(|c| {
+                c.highlights.temp = 60.0;
+                c.balance = balance;
+            });
+            o.apply(grey, grey)[2] - grey[2]
+        };
+        assert!(shift(80.0) > shift(0.0) * 1.3, "{} vs {}", shift(80.0), shift(0.0));
+        assert!(shift(-80.0) < shift(0.0) * 0.7, "{} vs {}", shift(-80.0), shift(0.0));
+    }
+
+    /// With faces known, skin protection keeps to them: a skin-coloured wall away from the face takes the shift,
+    /// the face does not; with faces looked for and none found nothing is protected.
+    #[test]
+    fn skin_protection_keeps_to_the_faces() {
+        let mut st = DevelopSettings::default();
+        st.cast.highlights.temp = 60.0;
+        st.cast.skin = 100.0;
+        st.cast_people = Some(vec![[0.4, 0.2, 0.5, 0.35]]);
+        let o = CastOps::new(&st).expect("active");
+        let skin = lch(0.75, 0.08, 50.0);
+        let moved = |reach: f32| (o.at(reach).apply(skin, skin)[2] - skin[2]).abs();
+        let (face, wall) = (o.reach(0.45, 0.3), o.reach(0.9, 0.8));
+        assert!(face > 0.9 && wall < 0.1, "the face is reached, the far wall not: {face} {wall}");
+        assert!(moved(face) < moved(wall) * 0.2, "the face stays, the wall shifts: {} vs {}", moved(face), moved(wall));
+        st.cast_people = Some(Vec::new());
+        let none = CastOps::new(&st).expect("active");
+        assert!((none.at(none.reach(0.45, 0.3)).apply(skin, skin)[2] - skin[2]).abs() > moved(face) * 3.0, "no faces, no protection");
     }
 
     #[test]
