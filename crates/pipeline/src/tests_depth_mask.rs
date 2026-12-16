@@ -110,6 +110,28 @@ fn lens_blur_by_depth_blurs_more_the_farther_from_the_focus() {
     assert!(bottom > mid && mid > top, "the blur grows with depth: {bottom} > {mid} > {top}");
 }
 
+#[test]
+fn lens_blur_by_depth_softens_a_little_just_past_the_focus() {
+    // just past the focus a lens blurs a little: fine noise smooths out, rather than staying sharp
+    // under a veil of a wider blur
+    const W: usize = 600;
+    const H: usize = 400;
+    let noise = |x: usize, y: usize| ((x * 7919 + y * 104_729) ^ (x * y * 31)).wrapping_mul(2_654_435_761) >> 13 & 1 == 0;
+    let src = Arc::new(Rgb32f::from_fn(W, H, |x, y| if noise(x, y) { [0.6; 3] } else { [0.05; 3] }));
+    let req = RenderRequest::fit(W, H);
+    let at = |depth: f32| {
+        let mut s = DevelopSettings::default();
+        s.lens_blur.enabled = true;
+        s.lens_blur.amount = 100.0;
+        s.lens_blur.focal_distance = 0.0;
+        s.lens_blur.focal_range = 0.0;
+        s.lens_blur.depth = Some(SegMask::from_depth(8, &[depth; 64]));
+        render(&src, &SourceInfo::default(), &s, &req).image
+    };
+    let (sharp, slight) = (detail(&at(0.0), 0.1, 0.9), detail(&at(0.14), 0.1, 0.9));
+    assert!(slight < 0.2 * sharp, "a few pixels' blur smooths pixel noise: {slight} vs {sharp}");
+}
+
 /// A pale sky and, in the middle, a near subject patterned with dark spots and pale patches as light
 /// as the sky (only their colour tells them from it), with a depth map that says so.
 fn spotted_subject() -> (Rgb32f, SegMask) {
