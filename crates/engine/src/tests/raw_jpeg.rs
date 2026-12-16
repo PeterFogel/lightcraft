@@ -109,6 +109,33 @@ fn the_fork_pairs_by_default() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A Fujifilm JPEG at `path`: `generation` 0 = written with the shot, 1 = made from the raw later.
+fn write_fuji_jpeg(path: &Path, generation: u16) {
+    write_jpeg(path, 4);
+    let mut bytes = std::fs::read(path).unwrap();
+    let app1 = lightcraft_meta::exif_app1_for_tests(generation);
+    bytes.splice(2..2, app1);
+    std::fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn a_jpeg_made_from_the_raw_later_stays_beside_it() {
+    let dir = temp_dir("redeveloped");
+    write_raw(&dir.join("DSCF0001.DNG"));
+    write_fuji_jpeg(&dir.join("DSCF0001.JPG"), 1);
+    write_raw_n(&dir.join("DSCF0002.DNG"), 2);
+    write_fuji_jpeg(&dir.join("DSCF0002.JPG"), 0);
+    let mut s = Session::new().with_fs();
+    let r = import(&mut s, &dir, json!({"pairRawJpeg": true}));
+    assert_eq!(r["paired"], 1, "only the JPEG taken with its raw pairs: {r}");
+    assert!(s.catalog.stack_of(id_named(&s, &dir, "DSCF0001.DNG")).is_none(), "the converted JPEG is a photo of its own");
+    assert!(s.catalog.stack_of(id_named(&s, &dir, "DSCF0002.DNG")).is_some());
+    // nor does stacking older imports pair it
+    let r = s.execute("stack.rawJpegPairs", &json!({"all": true})).unwrap();
+    assert_eq!(r["stacks"], 0, "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn the_library_preference_is_the_imports_default() {
     let dir = shoot("pref");

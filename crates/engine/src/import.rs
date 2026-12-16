@@ -44,6 +44,7 @@ mod scan;
 mod types;
 
 pub(crate) use commit::start_from_file;
+pub(crate) use commit::taken_together;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use commit::workers;
 pub use commit::{RAW_JPEG_UNDO, batch_size, civil, commit_prepared, local_civil, local_instant, system_clock};

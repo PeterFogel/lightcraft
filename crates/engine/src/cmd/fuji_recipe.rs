@@ -44,6 +44,8 @@ pub struct Recipe {
     pub values: Vec<(&'static str, f64)>,
     /// The camera that took the photo (maker and model), which a camera profile must be made for.
     pub camera: String,
+    /// A JPEG the camera made from the raw after the shot (not the one it wrote with the raw).
+    pub redeveloped: bool,
 }
 
 /// The recipe in a photo's file (`None`: no file, not a Fujifilm file, or no recipe in it).
@@ -56,6 +58,7 @@ pub fn read(s: &Session, id: PhotoId) -> Option<Recipe> {
     let r = lightcraft_meta::read_recipe_file(std::path::Path::new(path)).ok().flatten()?;
     let mut recipe = from_rows(r.rows.into_iter().map(|row| (row.label, row.value)).collect());
     recipe.camera = p.meta.camera.clone();
+    recipe.redeveloped = p.kind != MediaKind::Raw && lightcraft_meta::redeveloped_from_raw(std::path::Path::new(path));
     Some(recipe)
 }
 
@@ -129,7 +132,7 @@ pub fn from_rows(rows: Vec<(String, String)>) -> Recipe {
         values.push(("mixer.blue.lum", -6.0 * blue));
         values.push(("mixer.aqua.lum", -3.0 * blue));
     }
-    Recipe { rows, film, values, camera: String::new() }
+    Recipe { rows, film, values, camera: String::new(), redeveloped: false }
 }
 
 /// "+1", "−1.5" (the camera's minus sign), "0" → the number; anything else → `None`.
@@ -252,6 +255,7 @@ fn recipe_json(s: &Session, r: &Recipe) -> Value {
     json!({
         "rows": r.rows.iter().map(|(l, v)| json!({"label": l, "value": v})).collect::<Vec<_>>(),
         "filmSimulation": r.film,
+        "redeveloped": r.redeveloped,
         "profile": profile,
         "values": r.values.iter().map(|(k, v)| ((*k).to_string(), json!(v))).collect::<serde_json::Map<_, _>>(),
     })
@@ -264,7 +268,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Camera Recipe",
             [],
             None,
-            "{id?} (default: the active photo) → {rows: [{label, value}] as the camera names them (film simulation, dynamic range, white balance and shift, highlight/shadow, colour, Color Chrome, FX Blue, grain, sharpness, noise reduction, clarity), filmSimulation, profile: the imported profile named after it {id, name} | null, values: {control: value} develop.applyFujiRecipe sets} | null when the file holds no Fujifilm recipe",
+            "{id?} (default: the active photo) → {rows: [{label, value}] as the camera names them (film simulation, dynamic range, white balance and shift, highlight/shadow, colour, Color Chrome, FX Blue, grain, sharpness, noise reduction, clarity), filmSimulation, redeveloped: a JPEG the camera made from the raw after the shot, profile: the imported profile named after it {id, name} | null, values: {control: value} develop.applyFujiRecipe sets} | null when the file holds no Fujifilm recipe",
             has_active,
             |s, p| {
                 let id = match p.get("id").and_then(Value::as_u64) {

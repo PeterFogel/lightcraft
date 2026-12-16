@@ -392,9 +392,25 @@ pub const RAW_JPEG_UNDO: &str = "Stack RAW+JPEG Pairs";
 /// import, or a raw imported before its JPEG). Its own undo step, which the import merges into its
 /// one. The photos are already safely catalogued, so a failure here only leaves them unpaired (a
 /// warning in the log; Stack RAW+JPEG Pairs can do it later). The number of pairs stacked.
+/// The pairs whose JPEG the camera wrote with the raw: a JPEG made from the raw later (the
+/// camera's RAW conversion, which keeps the raw's file name) is a photo of its own and stays
+/// beside it.
+pub(crate) fn taken_together(s: &Session, pairs: Vec<lightcraft_catalog::raw_jpeg::RawJpegPair>) -> Vec<lightcraft_catalog::raw_jpeg::RawJpegPair> {
+    pairs
+        .into_iter()
+        .filter(|pair| {
+            let Some(p) = s.catalog.photo(pair.jpeg) else { return false };
+            match &p.source {
+                lightcraft_catalog::Source::File { path } => !lightcraft_meta::redeveloped_from_raw(std::path::Path::new(path)),
+                _ => true,
+            }
+        })
+        .collect()
+}
+
 fn stack_raw_jpeg_pairs(s: &mut Session, report: &ImportReport) -> usize {
     let ids: Vec<PhotoId> = report.imported.iter().chain(&report.restored).map(|id| PhotoId(*id)).collect();
-    let pairs = s.catalog.raw_jpeg_pairs(&ids);
+    let pairs = taken_together(s, s.catalog.raw_jpeg_pairs(&ids));
     let ops = s.catalog.raw_jpeg_stack_ops(&pairs);
     let n = ops.len();
     if n == 0 {

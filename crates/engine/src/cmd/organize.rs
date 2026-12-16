@@ -321,7 +321,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 } else {
                     s.visible_cloned()
                 };
-                let pairs = s.catalog.raw_jpeg_pairs(&pool);
+                let pairs = crate::import::taken_together(s, s.catalog.raw_jpeg_pairs(&pool));
                 let out = json!({"stacks": pairs.len(), "photos": pairs.len() * 2});
                 if bool_or(p, "preview", false) {
                     return Ok(out);

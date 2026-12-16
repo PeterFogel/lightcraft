@@ -307,6 +307,9 @@ fn recipe_card(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         ui.set_width(ui.available_width());
         let dim = |s: &str| egui::RichText::new(s.to_string()).size(12.0).color(t.text_label);
         ui.label(egui::RichText::new(crate::i18n::tr("Camera recipe")).size(12.0).color(t.text));
+        if recipe["redeveloped"].as_bool() == Some(true) {
+            ui.label(dim(crate::i18n::tr("Made from the raw after the shot, not taken with it")));
+        }
         ui.add_space(4.0);
         // label at the left, value at the right edge: a long pair ("Color Chrome FX Blue", "Classic Chrome") stays inside
         for row in rows {

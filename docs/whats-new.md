@@ -118,6 +118,9 @@
   keyboard focus) the loupe shows the camera's JPEG, labelled Camera JPEG, instead of the raw. The tag's chevron opens
   a menu: RAW or JPEG as the main photo of the pair (the tag then reads RAW and shows the raw), or keep the JPEG as a
   separate photo.
+- A Fujifilm JPEG made from the raw after the shot (the camera's RAW conversion, which can keep the raw's file name)
+  is never paired with it: the camera marks such a JPEG in its maker note, and it stays a photo of its own, beside the
+  raw. Its Camera recipe card in Info says it was made from the raw.
 
 ### A raw and its JPEG can show as one photo
 - A camera set to RAW+JPEG writes `DSC_0001.NEF` and `DSC_0001.JPG`, and the library showed every picture twice.
