@@ -546,14 +546,17 @@ fn stack_badge(app: &mut LightcraftApp, ui: &mut egui::Ui, th: &Thumb, t: &Token
     let (n, collapsed) = (st.photos.len(), st.collapsed);
     let id = th.photo.id;
     let p = clipped(ui, th);
-    let count = p.layout_no_wrap(n.to_string(), t.semibold(m.font), Color32::WHITE);
+    // fork: a collapsed RAW+JPEG pair says so instead of counting its two files
+    let pair = collapsed && app.session.catalog.raw_jpeg_pair_stack(id).is_some();
+    let count = p.layout_no_wrap(if pair { "RAW+JPEG".to_string() } else { n.to_string() }, t.semibold(m.font), Color32::WHITE);
     let full = if collapsed { count.clone() } else { p.layout_no_wrap(format!("{}/{n}", pos + 1), t.semibold(m.font), Color32::WHITE) };
     let (shape, w) = stack_layout(th.rect.width() - 2.0 * m.inset, full.size().x, count.size().x, &m);
     let br = Rect::from_min_size(th.rect.min + vec2(m.inset, m.inset), vec2(w, m.badge));
     let hit = br.intersect(th.rect);
-    let resp = ui.interact(hit, egui::Id::unique((th.surface, "stack-badge", id.0)), Sense::click()).on_hover_text(stack_tip(collapsed));
+    let tip = if pair { crate::i18n::tr("RAW+JPEG — the camera JPEG is kept with the raw; click to show both (S)") } else { stack_tip(collapsed) };
+    let resp = ui.interact(hit, egui::Id::unique((th.surface, "stack-badge", id.0)), Sense::click()).on_hover_text(tip);
     // a button to assistive technology, named as its tooltip (the click is handled by the caller)
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, stack_tip(collapsed)));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
     register(ui, th.surface.widget(Mark::Stack, id), hit);
     let fill = if resp.hovered() { Color32::from_black_alpha(220) } else { Color32::from_black_alpha(165) };
     p.rect_filled(br, m.badge / 2.0, fill);

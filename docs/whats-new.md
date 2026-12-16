@@ -103,6 +103,20 @@
   the other exports do, and writes the file atomically. It used to write the presets over whatever file it was given,
   and a failed write (a full disk) could leave a cut-off file where an earlier export was.
 
+### Fork: the camera JPEG of a RAW+JPEG pair, one point away
+- In this fork, pairing is on by default (Settings ▸ Import). In the grid a pair's badge reads RAW+JPEG instead of a
+  count; in the loupe a JPEG tag sits at the photo's bottom left, and while the pointer rests on it (or it has the
+  keyboard focus) the loupe shows the camera's JPEG, labelled Camera JPEG, instead of the raw.
+
+### A raw and its JPEG can show as one photo
+- A camera set to RAW+JPEG writes `DSC_0001.NEF` and `DSC_0001.JPG`, and the library showed every picture twice.
+  Turn on Settings ▸ Import ▸ Stack JPEG files with the raw file of the same name, and an import stacks each such pair
+  (same folder, same name, letter case ignored, exactly one raw and one JPEG with that name; also a HEIF next to a raw)
+  collapsed, with the raw on top, so the grid shows one photo (issues #332, #3439). Ratings, flags and deletes still
+  apply to each file on its own. When the raw opens only as Preview only, such as a Nikon High Efficiency NEF,
+  the JPEG goes on top. Photo ▸ Stack ▸ Stack RAW+JPEG Pairs does the same for photos you imported before, as one undo
+  step. The option is off until you turn it on, so nothing changes for a library by itself.
+
 ### Film grain that looks like film (process V7)
 - Grain now comes from a simulated emulsion of crystal layers (after Aurélien Pierre's model): dense, soft and cloudy
   rather than dots on top of the photo. It fades out towards black and white as on a print, so shadows keep their depth

@@ -15,7 +15,7 @@ pub fn has_import_look(p: &Photo) -> bool {
 
 /// User defaults applied on import (Settings → Import; saved in the library's `prefs.json`).
 /// Presets are referenced by id; a preset that no longer exists is ignored.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ImportDefaults {
     /// Preset applied to raw files (`None` = the LightCraft default).
@@ -41,6 +41,29 @@ pub struct ImportDefaults {
     pub auto_album: Option<String>,
     /// Open the import review when a camera or memory card is connected.
     pub show_on_card: bool,
+    /// Treat a JPEG (or HEIF) next to a raw of the same name as one photo on import (Settings →
+    /// Import; the default of `library.import`'s `pairRawJpeg`). Fork: on by default, so a camera
+    /// set to RAW+JPEG shows each picture once and the camera's JPEG is a hover away.
+    pub pair_raw_jpeg: bool,
+}
+
+impl Default for ImportDefaults {
+    fn default() -> Self {
+        ImportDefaults {
+            raw_preset: None,
+            per_camera: false,
+            cameras: Vec::new(),
+            other_preset: None,
+            copyright: String::new(),
+            creator: String::new(),
+            metadata_preset: None,
+            auto_folder: None,
+            auto_copy: false,
+            auto_album: None,
+            show_on_card: false,
+            pair_raw_jpeg: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

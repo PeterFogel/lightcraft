@@ -15,6 +15,7 @@ use crate::theme::Tokens;
 use crate::widgets::{register, register_geometry};
 
 mod brush;
+mod camera_jpeg;
 mod crop;
 mod filmstrip;
 mod geometry;
@@ -274,10 +275,16 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     if !settling && (split || show_before || split_view) {
         request_before(app, &ask, [sw, sh]);
     }
+    // fork: a raw with the camera's JPEG beside it (a RAW+JPEG pair) gets a JPEG tag at its bottom
+    // left; pointing at it shows the camera's JPEG instead of the raw
+    let plain_view = hover_key.is_none() && !split && !split_view && !show_before && !crop_tool && !interacting;
+    let camera_jpeg = camera_jpeg::sense(app, ui, id, plain_view, [img_rect, canvas], [sw, sh], !settling);
+    let jpeg_showing = camera_jpeg::shown(app, camera_jpeg.as_ref()).is_some();
     // zoomed past what the whole-frame render holds: also render the part on screen, at no more
     // than 100 % (the GPU magnifies beyond that), for each side that is shown. Mask overlays and
     // soft proofing use the same window; diagnostic overlays that need whole-frame context do not.
-    let windowable_view = hover_key.is_none() && overlay_supports_window(overlay) && crate::region::same_aspect(display_aspect, aspect);
+    let windowable_view =
+        hover_key.is_none() && !jpeg_showing && overlay_supports_window(overlay) && crate::region::same_aspect(display_aspect, aspect);
     let window_ctx = WindowCtx {
         id,
         overlay,
@@ -299,7 +306,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         Vec::new()
     };
     let windows = request_windows(app, &window_ctx, window_views);
-    let single = hover_key.is_none() && !split && !show_before && !split_view && !interacting;
+    let single = hover_key.is_none() && !jpeg_showing && !split && !show_before && !split_view && !interacting;
     let camera_full = request_camera_full(app, &photo, single && !windows.is_empty(), native_long.min(texture_side));
     let p = ui.painter_at(canvas);
     let draw = |slot: Slot, r: Rect, clip: Rect| draw_slot(app, &p, id, ppp, slot, r, clip);
@@ -326,9 +333,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         // pictures; painted after the window renders below, which would cover it zoomed in
         let g = p.layout_no_wrap(crate::i18n::tr("Before").to_string(), t.font(12.0), Color32::WHITE);
         before_badge = Some((label_badge_rect(img_rect, canvas, g.size(), badge_top_inset), g));
-    } else if let Some((_key, label)) = &hover_key
-        && let Some(tex) = app.renderer.textures.get(&Slot::Hover).filter(|t| t.photo == id)
-    {
+    } else if let Some((tex, label)) = hover_view(app, id, hover_key.as_ref(), camera_jpeg.as_ref()) {
         draw_hover(&p, &t, tex, label, [img_rect, canvas], badge_top_inset);
         shown = "hover";
     } else {
@@ -357,6 +362,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         paint_badge(&p, bg, g);
         register(ui, "canvas:beforeLabel", bg);
     }
+    camera_jpeg::paint(ui, canvas, camera_jpeg.as_ref());
     // the line of a wipe over both
     draw_wipe_line(app.ui.before_after, &p, img_rect, line);
     let map = CanvasMap::new(&frame, img_rect);
@@ -1006,6 +1012,21 @@ fn request_hover(app: &mut LightcraftApp, a: &LoupeAsk, [sw, sh]: [usize; 2]) ->
         }),
         _ => None,
     }
+}
+
+/// What the hover slot shows over the loupe, with its label: the hovered preset's or profile's
+/// look, or (fork) the camera's JPEG while its tag is pointed at.
+fn hover_view<'a>(
+    app: &'a LightcraftApp,
+    id: PhotoId,
+    hover_key: Option<&'a (u64, String)>,
+    tag: Option<&camera_jpeg::CameraJpeg>,
+) -> Option<(&'a crate::render::Tex, &'a str)> {
+    if let Some(tex) = camera_jpeg::shown(app, tag) {
+        return Some((tex, crate::i18n::tr("Camera JPEG")));
+    }
+    let (_key, label) = hover_key?;
+    app.renderer.textures.get(&Slot::Hover).filter(|t| t.photo == id).map(|tex| (tex, label.as_str()))
 }
 
 /// The Before render, at the stand-in size.
