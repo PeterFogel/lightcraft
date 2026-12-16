@@ -225,8 +225,8 @@ pub(crate) struct PhotoText {
 
 impl PhotoText {
     /// The fields of `p` that the text joins before its keywords and people.
-    fn fields(p: &Photo) -> [&String; 7] {
-        [&p.file_name, &p.meta.title, &p.meta.caption, &p.meta.camera, &p.meta.lens, &p.meta.location, &p.format]
+    fn fields(p: &Photo) -> [&String; 8] {
+        [&p.file_name, &p.meta.title, &p.meta.caption, &p.meta.camera, &p.meta.lens, &p.meta.location, &p.format, &p.meta.recipe]
     }
 
     pub(crate) fn of(p: &Photo) -> PhotoText {
@@ -255,7 +255,7 @@ impl PhotoText {
     }
 
     /// Whether the lower-cased word `t` is in the file name, title, caption, camera, lens,
-    /// location, format, a keyword or the name of a person.
+    /// location, format, camera recipe, a keyword or the name of a person.
     pub(crate) fn contains(&self, t: &str) -> bool {
         self.text.contains(t)
     }

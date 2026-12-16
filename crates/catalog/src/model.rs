@@ -197,6 +197,10 @@ pub struct Meta {
     /// The camera body's serial number.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub serial_number: String,
+    /// Fork: the Fujifilm film simulation the camera used and, when it matches one the library
+    /// names, the recipe's name ("Classic Chrome · Portra"); searched as `recipe:` and as plain text.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub recipe: String,
     /// Place (sublocation, e.g. a landmark).
     pub location: String,
     pub city: String,

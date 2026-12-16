@@ -291,7 +291,9 @@ fn camera_card(ui: &mut egui::Ui, p: &lightcraft_catalog::Photo) {
 /// Fork: the Fujifilm recipe the photo was shot with (`photo.fujiRecipe`, read once per photo and
 /// kept for the session), and a button that starts the raw's settings from it.
 fn recipe_card(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    let key = egui::Id::unique(("fuji-recipe", id.0));
+    // (keyed by the photo's recipe label too: naming a recipe relabels its photos, and their cards read it again)
+    let label = app.session.catalog.photo(id).map(|p| p.meta.recipe.clone()).unwrap_or_default();
+    let key = egui::Id::unique(("fuji-recipe", id.0, label));
     let recipe: serde_json::Value = match ui.ctx().data(|d| d.get_temp::<serde_json::Value>(key)) {
         Some(v) => v,
         None => {
@@ -307,6 +309,9 @@ fn recipe_card(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         ui.set_width(ui.available_width());
         let dim = |s: &str| egui::RichText::new(s.to_string()).size(12.0).color(t.text_label);
         ui.label(egui::RichText::new(crate::i18n::tr("Camera recipe")).size(12.0).color(t.text));
+        if let Some(name) = recipe["name"].as_str() {
+            ui.add(egui::Label::new(egui::RichText::new(name).size(14.0).strong().color(t.text)).truncate());
+        }
         if recipe["redeveloped"].as_bool() == Some(true) {
             ui.label(dim(crate::i18n::tr("Made from the raw after the shot, not taken with it")));
         }
@@ -320,20 +325,45 @@ fn recipe_card(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                 });
             });
         }
+        ui.add_space(6.0);
+        if recipe["name"].is_null() {
+            name_recipe(app, ui, id, key);
+        }
         let is_raw = app.session.catalog.photo(id).is_some_and(|p| p.kind == lightcraft_catalog::MediaKind::Raw);
-        if is_raw {
-            ui.add_space(6.0);
-            if let Some(name) = recipe["filmSimulation"].as_str()
-                && recipe["profile"].is_null()
-            {
-                ui.label(dim(&crate::i18n::tr_format!("No camera profile for {name}: the look stays as the camera JPEG has it", name = name)));
-            }
-            if text_button(ui, "info:applyRecipe", "Apply Camera Recipe", false).clicked() {
-                let _ = app.run("develop.applyFujiRecipe", json!({"ids": [id.0]}));
-            }
+        if is_raw && text_button(ui, "info:applyRecipe", "Match Camera JPEG", false).clicked() {
+            let _ = app.run("develop.applyFujiRecipe", json!({"ids": [id.0]}));
         }
     });
     register(ui, "info:recipe", r.response.rect);
+}
+
+/// "Name This Recipe…", then a field for the name: Return saves it (`recipe.name`), Esc leaves it.
+/// `cache` is the card's cached `photo.fujiRecipe` answer, dropped so the card shows the name.
+fn name_recipe(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, cache: egui::Id) {
+    let editing = cache.with("naming");
+    let Some(mut name) = ui.ctx().data(|d| d.get_temp::<String>(editing)) else {
+        if text_button(ui, "info:nameRecipe", "Name This Recipe…", false).clicked() {
+            ui.ctx().data_mut(|d| d.insert_temp(editing, String::new()));
+            ui.ctx().memory_mut(|m| m.request_focus(crate::text_field::id("field:recipeName")));
+        }
+        return;
+    };
+    let r = crate::text_field::TextField::singleline("field:recipeName", &mut name)
+        .hint(crate::i18n::tr("Recipe name"))
+        .label(crate::i18n::tr("Recipe name"))
+        .width(f32::INFINITY)
+        .show(ui);
+    if r.cancelled() || (r.committed() && name.trim().is_empty()) {
+        ui.ctx().data_mut(|d| d.remove::<String>(editing));
+    } else if r.committed() {
+        let _ = app.run("recipe.name", json!({"name": name.trim(), "id": id.0}));
+        ui.ctx().data_mut(|d| {
+            d.remove::<String>(editing);
+            d.remove::<serde_json::Value>(cache);
+        });
+    } else {
+        ui.ctx().data_mut(|d| d.insert_temp(editing, name));
+    }
 }
 
 /// The camera's focus mode, AF area and tracking in the interface language ("AF-C · Wide · Animal Eye

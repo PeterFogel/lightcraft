@@ -46,9 +46,12 @@ pub struct ImportDefaults {
     /// set to RAW+JPEG shows each picture once and the camera's JPEG is a hover away.
     pub pair_raw_jpeg: bool,
     /// Fork: start each imported Fujifilm raw from the camera recipe in its file
-    /// (`develop.applyFujiRecipe`): the profile named after its film simulation, DR, tone, colour,
-    /// grain, each counted once (see `cmd::fuji_recipe`). On by default.
+    /// (`develop.applyFujiRecipe`): the look fitted to its camera JPEG, which holds the film
+    /// simulation, tone and colour, and the recipe's grain and clarity (see `cmd::fuji_recipe`). On
+    /// by default.
     pub apply_fuji_recipe: bool,
+    /// Fork: the camera recipes the library has names for (`recipe.name`).
+    pub fuji_recipes: Vec<crate::cmd::fuji_recipe::NamedRecipe>,
 }
 
 impl Default for ImportDefaults {
@@ -67,6 +70,7 @@ impl Default for ImportDefaults {
             show_on_card: false,
             pair_raw_jpeg: true,
             apply_fuji_recipe: true,
+            fuji_recipes: Vec::new(),
         }
     }
 }

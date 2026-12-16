@@ -105,12 +105,15 @@
 
 ### Fork: raws start from the Fujifilm camera recipe
 - Info shows the recipe a Fujifilm photo was shot with (film simulation, dynamic range, white balance, grain, highlight and
-  shadow tone, Color Chrome, FX Blue, sharpness, colour, clarity). Import starts each Fujifilm raw from it
-  (Settings ▸ Import ▸ Start Fujifilm raws from the camera recipe, on by default): the imported profile named after the
-  film simulation's camera profile and the recipe's exposure for DR200/DR400, tone, colour, clarity, grain and Color
-  Chrome. Each part counts once: without such a camera profile the raw keeps the look fitted to the camera JPEG inside
-  it, which already holds the recipe, and only clarity and grain are added. Photo ▸ Color & Retouch ▸ Apply Camera
-  Recipe does it for photos already in the library. The amounts per camera step are first estimates.
+  shadow tone, Color Chrome, FX Blue, sharpness, colour, clarity). A raw starts from the look fitted to the camera JPEG
+  inside it, which already holds the film simulation, tone and colour, so each part counts once; import adds the recipe's
+  clarity and grain (Settings ▸ Import ▸ Start Fujifilm raws from the camera recipe, on by default), and Photo ▸ Color &
+  Retouch ▸ Match Camera JPEG takes a raw back to that look. Measured on X-T30 raws, the fitted look is closer to the
+  camera JPEG than a Classic Chrome camera profile, and closer still than that profile with the recipe as sliders.
+- Recipes can have names: Info ▸ Camera recipe ▸ Name This Recipe… names the recipe of the photo (film simulation and the
+  settings that change its look; the white balance shift is left out). Every Fujifilm photo shot with it shows the
+  name in Info, and the search finds them by the name, by `recipe:` or by `film:` ("recipe:portra",
+  "film:classic chrome").
 
 ### Fork: the camera JPEG of a RAW+JPEG pair, one point away
 - In this fork, pairing is on by default (Settings ▸ Import). In the grid a pair's badge reads RAW+JPEG instead of a

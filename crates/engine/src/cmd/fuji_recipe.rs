@@ -6,16 +6,16 @@
 //! clarity, sharpness and noise reduction. `photo.fujiRecipe` lists them; `develop.applyFujiRecipe`
 //! gives a raw the closest LightCraft settings, so it opens looking like the camera's JPEG of it:
 //!
-//! - the film simulation picks the imported camera profile named after it ("Fuji Classic Chrome";
-//!   the shortest name that holds the simulation's name wins, so "Fuji Eterna" is Eterna and "Fuji
-//!   Eterna Bleach Bypass" is Bleach Bypass), and the rest of the recipe goes on top of it; without
-//!   one the raw keeps the look fitted to its camera JPEG, which already holds the recipe, and only
-//!   clarity and grain are added ([`apply`]: every part of the recipe counts once);
-//! - DR200 / DR400 record the raw one / two stops darker and lift it in the JPEG: exposure +1 / +2
-//!   with highlights held back;
+//! - the raw keeps the look fitted to its camera JPEG ([`apply`]), which already holds the film
+//!   simulation, tone and colour, so each part of the recipe counts once; only clarity and grain,
+//!   which a fit to the JPEG can't learn, go on top;
+//! - the library can name recipes (`recipe.name`): each Fujifilm photo is labelled with its film
+//!   simulation and that name (`Meta::recipe`), shown in Info and searched as `recipe:`;
+//! - DR200 / DR400 record the raw one / two stops darker and lift it in the JPEG (exposure +1 / +2
+//!   with highlights held back, which the fitted look already does);
 //! - highlight and shadow tone, colour, clarity, grain, Color Chrome and FX Blue map to the closest
-//!   sliders, a fixed amount per camera step ([`STEP`]); these amounts are first estimates, to be
-//!   fitted to RAW+JPEG pairs of the same scenes.
+//!   sliders, a fixed amount per camera step ([`STEP`]): they tell recipes apart, and only clarity
+//!   and grain of them are applied.
 //!
 //! White balance stays As Shot: the camera's recorded white already holds its shift. Sharpness and
 //! noise reduction are listed only: the camera's JPEG processing is not the raw pipeline's.
@@ -24,7 +24,7 @@ use lightcraft_catalog::{MediaKind, Op, PhotoId, Source};
 use lightcraft_develop::{DevelopSettings, controls};
 use serde_json::{Value, json};
 
-use super::{CommandSpec, bad, cmd, has_active, has_selection};
+use super::{CommandSpec, always, bad, cmd, has_active, has_selection};
 use crate::{Result, Session};
 
 /// The undo step (and history label) of applying a recipe.
@@ -163,100 +163,170 @@ fn film_name(v: &str) -> Option<&'static str> {
     table.iter().find(|(k, _)| v.contains(k)).map(|(_, name)| *name)
 }
 
-/// Letters and digits only, lower case: "Fuji Pro Neg. Std" → "fujipronegstd".
-fn squash(s: &str) -> String {
-    s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
-}
-
-/// The imported camera profile (`.dcp`) for a film simulation: the shortest name that holds the
-/// simulation's name ("Fuji Eterna" for Eterna, not "Fuji Eterna Bleach Bypass"). Only camera
-/// profiles: they replace the raw's colour model, so the film simulation is rendered once. A LUT
-/// profile goes on top of the look fitted to the camera JPEG, which already holds the simulation.
-/// Only profiles made for `camera` (the photo's maker and model): an X-T4 profile carries the X-T4's
-/// matrices, so an X-T30 photo does not take it.
-pub fn profile_for(s: &Session, film: &str, camera: &str) -> Option<(String, String)> {
-    let profiles = s.dcp_profiles.iter().filter(|p| same_camera(&p.camera_model, camera));
-    best_named(profiles.map(|p| (p.id.clone(), p.name.clone())), film)
-}
-
-/// Whether a profile's camera model and a photo's camera name the same camera, with or without the
-/// maker ("Fujifilm X-T30" and "X-T30", not "X-T30 II"). A photo that names no camera takes any.
-fn same_camera(profile: &str, photo: &str) -> bool {
-    let (a, b) = (squash(profile), squash(photo));
-    b.is_empty() || a == b || (!a.is_empty() && (a.ends_with(&b) || b.ends_with(&a)))
-}
-
-/// Of `(id, name)` profiles, the one for `film` (see [`profile_for`]).
-fn best_named(profiles: impl Iterator<Item = (String, String)>, film: &str) -> Option<(String, String)> {
-    let want = squash(film);
-    profiles
-        .filter(|(_, name)| {
-            let n = squash(name);
-            // Eterna must not take Eterna Bleach Bypass
-            n.contains(&want) && (want.contains("bleach") || !n.contains("bleach"))
-        })
-        .min_by_key(|(_, name)| name.len())
-}
-
 /// Controls a global fit to the camera JPEG can't learn (local contrast, grain): the only part of
 /// a recipe applied over the fitted look, which already holds the rest.
 fn local_only(control: &str) -> bool {
     control.starts_with("grain.") || control == "effects.clarity"
 }
 
-/// `settings` started from `recipe`: its profile (when there is one) and its slider values.
-///
-/// Applied once: with a camera profile for the film simulation the raw renders from that profile
-/// (not from the look fitted to its JPEG), so the whole recipe goes on; without one the raw keeps
-/// the fitted look, which already holds the film simulation, tone and colour, and only clarity and
-/// grain are added. A photo on a camera profile for another simulation goes back to the fitted look.
-fn apply(d: &mut DevelopSettings, recipe: &Recipe, profile: Option<&str>) {
-    match profile {
-        Some(id) => d.profile.id = id.to_string(),
-        None if crate::cmd::dcp_profiles::is_dcp_id(&d.profile.id) => d.profile.id = "lc.color".into(),
-        None => {}
-    }
-    let full = profile.is_some();
-    for (k, v) in recipe.values.iter().filter(|(k, _)| full || local_only(k)) {
+/// `settings` started from `recipe`, each part of it counted once: the raw keeps (or goes back to)
+/// the look fitted to its camera JPEG, which already holds the film simulation, tone and colour,
+/// and only clarity and grain are added. Measured on X-T30 raws against their camera JPEGs (mean
+/// ΔE2000, Classic Chrome, Color +2 / +3): the fitted look 1.84 / 1.46; a Classic Chrome camera
+/// profile 2.34 / 1.86, and 2.46 / 2.01 with the recipe's sliders on top of it. A creative or
+/// camera profile chosen before goes back to the default one.
+fn apply(d: &mut DevelopSettings, recipe: &Recipe) {
+    d.profile.id = DevelopSettings::default().profile.id;
+    for (k, v) in recipe.values.iter().filter(|(k, _)| local_only(k)) {
         controls::set(d, k, *v);
     }
 }
 
-/// Applies the recipe of each raw among `ids` as one undo step. Returns (photos changed, film
-/// simulations that had no profile).
-pub fn apply_to(s: &mut Session, ids: &[PhotoId]) -> Result<(usize, Vec<String>)> {
+/// Applies the recipe of each raw among `ids` as one undo step. Returns the photos changed.
+pub fn apply_to(s: &mut Session, ids: &[PhotoId]) -> Result<usize> {
     let mut ops: Vec<Op> = Vec::new();
-    let mut missing: Vec<String> = Vec::new();
     for id in ids {
         if s.catalog.photo(*id).is_none_or(|p| p.kind != MediaKind::Raw) {
             continue;
         }
         let Some(recipe) = read(s, *id) else { continue };
-        let profile = recipe.film.and_then(|f| profile_for(s, f, &recipe.camera));
-        if let (Some(f), None) = (recipe.film, &profile)
-            && !missing.iter().any(|m| m == f)
-        {
-            missing.push(f.to_string());
-        }
         let Some(d) = s.develop_of(*id) else { continue };
         let mut d = (*d).clone();
-        apply(&mut d, &recipe, profile.as_ref().map(|(id, _)| id.as_str()));
+        apply(&mut d, &recipe);
         ops.extend(s.develop_op(*id, d, UNDO));
     }
     let n = ops.len();
     if n > 0 {
         s.commit(UNDO, Op::Batch { ops })?;
     }
-    Ok((n, missing))
+    Ok(n)
+}
+
+/// A recipe the library has a name for (Settings is not needed: `recipe.name` from a photo or from
+/// the camera's rows). Saved with the library's import preferences.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NamedRecipe {
+    pub name: String,
+    /// The film simulation, as [`Recipe::film`] names it.
+    pub film: String,
+    /// The slider values the recipe gives ([`Recipe::values`]), which tell recipes apart.
+    pub values: std::collections::BTreeMap<String, f64>,
+}
+
+impl NamedRecipe {
+    pub fn of(name: &str, r: &Recipe) -> NamedRecipe {
+        NamedRecipe {
+            name: name.trim().to_string(),
+            film: r.film.unwrap_or_default().to_string(),
+            values: r.values.iter().map(|(k, v)| ((*k).to_string(), *v)).collect(),
+        }
+    }
+
+    /// Same film simulation and the same values (a value one has and the other hasn't counts as 0).
+    fn matches(&self, r: &Recipe) -> bool {
+        let get = |k: &str| r.values.iter().find(|(c, _)| *c == k).map_or(0.0, |(_, v)| *v);
+        r.film.is_some_and(|f| f == self.film)
+            && self.values.iter().all(|(k, v)| (get(k) - v).abs() < 0.5)
+            && r.values.iter().all(|(k, v)| (self.values.get(*k).copied().unwrap_or(0.0) - v).abs() < 0.5)
+    }
+}
+
+/// The name the library gives `r` (the first named recipe it matches).
+fn name_of<'a>(named: &'a [NamedRecipe], r: &Recipe) -> Option<&'a str> {
+    named.iter().find(|n| n.matches(r)).map(|n| n.name.as_str())
+}
+
+fn named<'a>(s: &'a Session, r: &Recipe) -> Option<&'a str> {
+    name_of(&s.import_defaults.fuji_recipes, r)
+}
+
+/// What a photo's recipe is searched and shown by: the film simulation and the recipe's name
+/// ("Classic Chrome · Portra"), or the film simulation alone.
+fn label(named: &[NamedRecipe], r: &Recipe) -> String {
+    let film = r.film.unwrap_or_default();
+    match name_of(named, r) {
+        Some(n) if film.is_empty() => n.to_string(),
+        Some(n) => format!("{film} · {n}"),
+        None => film.to_string(),
+    }
+}
+
+/// The undo step of naming photos' recipes.
+pub const LABEL_UNDO: &str = "Name Camera Recipes";
+
+/// Sets each photo's recipe label (`Meta::recipe`) among `ids` from its file, one undo step;
+/// photos whose label stays are left alone. Returns the photos changed.
+pub fn label_photos(s: &mut Session, ids: &[PhotoId]) -> Result<usize> {
+    let mut ops: Vec<Op> = Vec::new();
+    for id in ids {
+        let Some(p) = s.catalog.photo(*id) else { continue };
+        let text = read(s, *id).map(|r| label(&s.import_defaults.fuji_recipes, &r)).unwrap_or_default();
+        if text != p.meta.recipe {
+            let mut meta = p.meta.clone();
+            meta.recipe = text;
+            ops.push(Op::SetMeta { id: *id, meta: Box::new(meta) });
+        }
+    }
+    let n = ops.len();
+    if n > 0 {
+        s.commit(LABEL_UNDO, Op::Batch { ops })?;
+    }
+    Ok(n)
+}
+
+/// The library's photos that may hold a Fujifilm recipe.
+fn fuji_photos(s: &Session) -> Vec<PhotoId> {
+    s.catalog
+        .photos()
+        .filter(|p| !p.local && !p.deleted && lightcraft_meta::might_hold_fuji_recipe(&p.meta.camera, &p.format, &p.file_name))
+        .map(|p| p.id)
+        .collect()
+}
+
+fn recipe_names(s: &Session) -> Value {
+    json!(s.import_defaults.fuji_recipes)
+}
+
+/// `recipe.name`: add, rename or remove a named recipe, then label the library's photos again.
+fn name_recipe(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "recipe.name";
+    let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(ID, "`name` is required"))?;
+    let mut list = s.import_defaults.fuji_recipes.clone();
+    let same = |n: &NamedRecipe| n.name.eq_ignore_ascii_case(name);
+    if p.get("remove").and_then(Value::as_bool) == Some(true) {
+        list.retain(|n| !same(n));
+    } else {
+        let recipe = if let Some(r) = p.get("rows").and_then(Value::as_array) {
+            from_rows(r.iter().filter_map(|row| Some((row.get("label")?.as_str()?.to_string(), row.get("value")?.as_str()?.to_string()))).collect())
+        } else {
+            let id = match p.get("id").and_then(Value::as_u64) {
+                Some(id) => PhotoId(id),
+                None => s.active().ok_or_else(|| bad(ID, "give `id` or `rows`"))?,
+            };
+            read(s, id).ok_or_else(|| bad(ID, "the photo holds no Fujifilm recipe"))?
+        };
+        if recipe.film.is_none() {
+            return Err(bad(ID, "the recipe names no film simulation"));
+        }
+        let named = NamedRecipe::of(name, &recipe);
+        // one name per recipe: naming a recipe again renames it
+        list.retain(|n| !same(n) && !n.matches(&recipe));
+        list.push(named);
+    }
+    s.import_defaults.fuji_recipes = list;
+    s.save_prefs()?;
+    let ids = fuji_photos(s);
+    let labelled = label_photos(s, &ids)?;
+    Ok(json!({"recipes": recipe_names(s), "labelled": labelled}))
 }
 
 fn recipe_json(s: &Session, r: &Recipe) -> Value {
-    let profile = r.film.and_then(|f| profile_for(s, f, &r.camera)).map(|(id, name)| json!({"id": id, "name": name}));
     json!({
+        "name": named(s, r),
         "rows": r.rows.iter().map(|(l, v)| json!({"label": l, "value": v})).collect::<Vec<_>>(),
         "filmSimulation": r.film,
         "redeveloped": r.redeveloped,
-        "profile": profile,
         "values": r.values.iter().map(|(k, v)| ((*k).to_string(), json!(v))).collect::<serde_json::Map<_, _>>(),
     })
 }
@@ -268,7 +338,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Camera Recipe",
             [],
             None,
-            "{id?} (default: the active photo) → {rows: [{label, value}] as the camera names them (film simulation, dynamic range, white balance and shift, highlight/shadow, colour, Color Chrome, FX Blue, grain, sharpness, noise reduction, clarity), filmSimulation, redeveloped: a JPEG the camera made from the raw after the shot, profile: the imported profile named after it {id, name} | null, values: {control: value} develop.applyFujiRecipe sets} | null when the file holds no Fujifilm recipe",
+            "{id?} (default: the active photo) → {rows: [{label, value}] as the camera names them (film simulation, dynamic range, white balance and shift, highlight/shadow, colour, Color Chrome, FX Blue, grain, sharpness, noise reduction, clarity), filmSimulation, name: the library's name for this recipe (recipe.name) | null, redeveloped: a JPEG the camera made from the raw after the shot, values: {control: value} the recipe gives the sliders} | null when the file holds no Fujifilm recipe",
             has_active,
             |s, p| {
                 let id = match p.get("id").and_then(Value::as_u64) {
@@ -279,16 +349,45 @@ pub fn specs() -> Vec<CommandSpec> {
             }
         ),
         cmd!(
+            query "recipe.names",
+            "Named Camera Recipes",
+            [],
+            None,
+            "→ [{name, film, values}]: the camera recipes this library has names for (recipe.name); a photo shot with one shows its name in Info and is found by `recipe:<name>` in the search",
+            always,
+            |s, _p| Ok(recipe_names(s))
+        ),
+        cmd!(
+            "recipe.name",
+            "Name Camera Recipe",
+            [],
+            None,
+            "{name, id?} (default: the active photo) | {name, rows: [{label, value}] as photo.fujiRecipe lists them} | {name, remove: true} — name the Fujifilm recipe a photo was shot with (film simulation and the settings that change its look; white balance shift is left out, the X-T30 keeps one for all custom settings), or remove a name; then every Fujifilm photo of the library is labelled again (searched as `recipe:`/`film:`). Saved with the library → {recipes, labelled}",
+            always,
+            name_recipe
+        ),
+        cmd!(
+            "photo.labelRecipes",
+            "Label Camera Recipes",
+            [],
+            None,
+            "{ids?, all?} (default: the selection) — label each Fujifilm photo with its film simulation and the library's name for its recipe, read from the file (import does it for new photos); one undo step → {labelled}",
+            always,
+            |s, p| {
+                let ids = if p.get("all").and_then(Value::as_bool) == Some(true) { fuji_photos(s) } else { s.targets(p)? };
+                Ok(json!({"labelled": label_photos(s, &ids)?}))
+            }
+        ),
+        cmd!(
             "develop.applyFujiRecipe",
-            "Apply Camera Recipe",
+            "Match Camera JPEG",
             ["Photo", "Color & Retouch"],
             None,
-            "{ids?} (default: the selection) — each raw's develop settings start from the Fujifilm recipe in its file: the imported profile named after its film simulation, exposure for DR200/DR400, highlight and shadow tone, colour, clarity, grain, Color Chrome and FX Blue; white balance stays As Shot; one undo step. Settings ▸ Import ▸ Start raws from the camera recipe does it on import → {changed, missingProfiles: [film simulations without an imported profile]}",
+            "{ids?} (default: the selection) — each Fujifilm raw goes back to the look fitted to its camera JPEG (the default profile; it already holds the film simulation, tone and colour of the camera recipe) and gets the recipe's clarity and grain, which the fit can't learn; white balance stays As Shot; one undo step. Settings ▸ Import ▸ Start raws from the camera recipe does it on import → {changed}",
             has_selection,
             |s, p| {
                 let ids = s.targets(p)?;
-                let (changed, missing) = apply_to(s, &ids)?;
-                Ok(json!({"changed": changed, "missingProfiles": missing}))
+                Ok(json!({"changed": apply_to(s, &ids)?}))
             }
         ),
     ]
@@ -333,27 +432,6 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_for_another_camera_model_is_not_taken() {
-        assert!(same_camera("Fujifilm X-T30", "FUJIFILM X-T30"));
-        assert!(same_camera("Fujifilm X-T30", "X-T30"));
-        assert!(!same_camera("Fujifilm X-T30 II", "FUJIFILM X-T30"));
-        assert!(!same_camera("Fujifilm X-T4", "FUJIFILM X-T30"));
-    }
-
-    #[test]
-    fn eterna_does_not_take_the_bleach_bypass_profile() {
-        let list = || {
-            [("dcp:a", "Fuji Eterna Bleach Bypass"), ("dcp:b", "Fuji Eterna"), ("dcp:c", "Classic Neg (približný)"), ("dcp:d", "Fuji Classic Neg")]
-                .into_iter()
-                .map(|(i, n)| (i.to_string(), n.to_string()))
-        };
-        assert_eq!(best_named(list(), "Eterna").map(|p| p.1), Some("Fuji Eterna".into()));
-        assert_eq!(best_named(list(), "Bleach Bypass").map(|p| p.1), Some("Fuji Eterna Bleach Bypass".into()));
-        assert_eq!(best_named(list(), "Classic Neg").map(|p| p.1), Some("Fuji Classic Neg".into()));
-        assert!(best_named(list(), "Velvia").is_none());
-    }
-
-    #[test]
     fn the_recipe_counts_once() {
         let r = from_rows(rows(&[
             ("Film simulation", "Classic Chrome"),
@@ -363,21 +441,41 @@ mod tests {
         ]));
         let get = |d: &DevelopSettings, k: &str| controls::get(d, k).unwrap_or(0.0);
         let plain = DevelopSettings::default();
-        // on the look fitted to the camera JPEG: tone is already in it, only grain and clarity go on
+        // the look fitted to the camera JPEG already holds the tone: only grain and clarity go on
         let mut fitted = plain.clone();
-        apply(&mut fitted, &r, None);
+        apply(&mut fitted, &r);
         assert_eq!(get(&fitted, "light.highlights"), get(&plain, "light.highlights"));
         assert!(get(&fitted, "grain.amount") > get(&plain, "grain.amount"));
         assert!(get(&fitted, "effects.clarity") > get(&plain, "effects.clarity"));
-        // on the film simulation's camera profile, which replaces that look: all of it
-        let mut on_profile = plain.clone();
-        apply(&mut on_profile, &r, Some("dcp:fuji-classic-chrome"));
-        assert_eq!(on_profile.profile.id, "dcp:fuji-classic-chrome");
-        assert!(get(&on_profile, "light.highlights") > get(&plain, "light.highlights"));
-        // a photo on another simulation's camera profile goes back to the fitted look when this one has none
+        // a photo on a film simulation's camera profile goes back to the fitted look
         let mut other = plain.clone();
         other.profile.id = "dcp:fuji-velvia".into();
-        apply(&mut other, &r, None);
-        assert_eq!(other.profile.id, "lc.color");
+        apply(&mut other, &r);
+        assert_eq!(other.profile.id, plain.profile.id);
+    }
+
+    #[test]
+    fn a_recipe_is_named_by_its_settings_not_by_white_balance() {
+        let portra = from_rows(rows(&[
+            ("Film simulation", "Classic Chrome"),
+            ("Highlight / Shadow", "−1 / −1"),
+            ("Color", "+2"),
+            ("White balance shift", "R+2 B−4"),
+        ]));
+        let named = vec![NamedRecipe::of("Portra", &portra)];
+        // the X-T30 keeps one white balance shift for all its custom settings: a forgotten shift still names it
+        let same = from_rows(rows(&[
+            ("Film simulation", "Classic Chrome"),
+            ("Highlight / Shadow", "−1 / −1"),
+            ("Color", "+2"),
+            ("White balance shift", "R0 B0"),
+        ]));
+        assert_eq!(name_of(&named, &same), Some("Portra"));
+        let other = from_rows(rows(&[("Film simulation", "Classic Chrome"), ("Highlight / Shadow", "−2 / −1"), ("Color", "+1")]));
+        assert_eq!(name_of(&named, &other), None);
+        let provia = from_rows(rows(&[("Film simulation", "Provia"), ("Highlight / Shadow", "−1 / −1"), ("Color", "+2")]));
+        assert_eq!(name_of(&named, &provia), None, "another film simulation is another recipe");
+        assert_eq!(label(&named, &same), "Classic Chrome · Portra");
+        assert_eq!(label(&named, &provia), "Provia");
     }
 }

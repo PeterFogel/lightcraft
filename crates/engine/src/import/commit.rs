@@ -368,6 +368,7 @@ pub fn commit_prepared(s: &mut Session, opts: &ImportOptions, now: &str, prepare
         report.paired = stack_raw_jpeg_pairs(s, &report);
     }
     apply_fuji_recipes(s, opts, &report);
+    label_fuji_recipes(s, opts, &report);
     Ok(report)
 }
 
@@ -384,14 +385,21 @@ fn apply_fuji_recipes(s: &mut Session, opts: &ImportOptions, report: &ImportRepo
     }
 }
 
+/// Fork: each Fujifilm photo this batch added is labelled with its film simulation and the
+/// library's name for its recipe (`photo.labelRecipes`), searched as `recipe:`.
+fn label_fuji_recipes(s: &mut Session, opts: &ImportOptions, report: &ImportReport) {
+    if opts.local {
+        return;
+    }
+    let ids: Vec<PhotoId> = report.imported.iter().map(|id| PhotoId(*id)).collect();
+    if let Err(e) = crate::cmd::fuji_recipe::label_photos(s, &ids) {
+        log::warn!("import: labelling camera recipes: {e}");
+    }
+}
+
 /// The undo step of stacking RAW+JPEG pairs (on import and by `stack.rawJpegPairs`).
 pub const RAW_JPEG_UNDO: &str = "Stack RAW+JPEG Pairs";
 
-/// [`ImportOptions::pair_raw_jpeg`]: stack the RAW+JPEG pairs among the photos this batch added or
-/// restored, each with its partner wherever it is in the library (an earlier batch of the same
-/// import, or a raw imported before its JPEG). Its own undo step, which the import merges into its
-/// one. The photos are already safely catalogued, so a failure here only leaves them unpaired (a
-/// warning in the log; Stack RAW+JPEG Pairs can do it later). The number of pairs stacked.
 /// The pairs whose JPEG the camera wrote with the raw: a JPEG made from the raw later (the
 /// camera's RAW conversion, which keeps the raw's file name) is a photo of its own and stays
 /// beside it.
@@ -408,6 +416,11 @@ pub(crate) fn taken_together(s: &Session, pairs: Vec<lightcraft_catalog::raw_jpe
         .collect()
 }
 
+/// [`ImportOptions::pair_raw_jpeg`]: stack the RAW+JPEG pairs among the photos this batch added or
+/// restored, each with its partner wherever it is in the library (an earlier batch of the same
+/// import, or a raw imported before its JPEG). Its own undo step, which the import merges into its
+/// one. The photos are already safely catalogued, so a failure here only leaves them unpaired (a
+/// warning in the log; Stack RAW+JPEG Pairs can do it later). The number of pairs stacked.
 fn stack_raw_jpeg_pairs(s: &mut Session, report: &ImportReport) -> usize {
     let ids: Vec<PhotoId> = report.imported.iter().chain(&report.restored).map(|id| PhotoId(*id)).collect();
     let pairs = taken_together(s, s.catalog.raw_jpeg_pairs(&ids));

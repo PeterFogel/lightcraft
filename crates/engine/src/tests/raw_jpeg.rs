@@ -137,6 +137,29 @@ fn a_jpeg_made_from_the_raw_later_stays_beside_it() {
 }
 
 #[test]
+fn a_named_recipe_labels_its_photos_and_the_search_finds_them() {
+    let dir = temp_dir("named-recipe");
+    write_fuji_jpeg(&dir.join("DSCF0001.JPG"), 0);
+    let mut s = Session::new().with_fs();
+    import(&mut s, &dir, json!({}));
+    let id = id_named(&s, &dir, "DSCF0001.JPG");
+    let find = |s: &Session, text: &str| {
+        let f = lightcraft_catalog::Filter { text: text.into(), ..Default::default() };
+        s.catalog.query(&f, &Default::default()).len()
+    };
+    assert_eq!(find(&s, "film:eterna"), 1, "import labels the film simulation");
+    assert_eq!(find(&s, "recipe:moody"), 0);
+    let r = s.execute("recipe.name", &json!({"name": "Moody", "id": id.0})).unwrap();
+    assert_eq!(r["labelled"], 1, "{r}");
+    assert_eq!(find(&s, "recipe:moody"), 1);
+    assert_eq!(find(&s, "moody"), 1, "plain search finds the name too");
+    assert_eq!(s.execute("photo.fujiRecipe", &json!({"id": id.0})).unwrap()["name"], "Moody");
+    s.execute("recipe.name", &json!({"name": "Moody", "remove": true})).unwrap();
+    assert_eq!(find(&s, "recipe:moody"), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_library_preference_is_the_imports_default() {
     let dir = shoot("pref");
     let mut s = Session::new().with_fs();
