@@ -182,6 +182,12 @@ impl Session {
     /// a click commits, white balance preparation included ([`apply_preset_to_photo`]).
     pub fn preset_applied(&self, id: PhotoId, preset: &Preset, amount: f64) -> Option<DevelopSettings> {
         let current = self.develop_of(id)?;
+        self.preset_applied_on(id, preset, &current, amount)
+    }
+
+    /// [`Session::preset_applied`] on settings `current` in place of the photo's own (fork: the
+    /// settings before a preset, to change its amount later).
+    pub fn preset_applied_on(&self, id: PhotoId, preset: &Preset, current: &DevelopSettings, amount: f64) -> Option<DevelopSettings> {
         let photo = self.catalog.photo(id)?;
         // The original is read only below 100 %: the panel asks for every visible row at 100 % on
         // every frame, and then neither the import state nor a copy of the photo's settings is built.
@@ -189,7 +195,12 @@ impl Session {
         // the photo's source is read only for a preset that needs it (one white balance number):
         // the panel asks for every visible row on every frame
         let info = if crate::cmd::wb_partial_names_one_field(&preset.settings) { self.source_info(id) } else { Default::default() };
-        Some(apply_preset_to_photo(preset, &current, original.as_ref(), amount, &info))
+        let mut out = apply_preset_to_photo(preset, current, original.as_ref(), amount, &info);
+        // fork: remembered on the photo, so its amount can be changed later (`preset.amount`)
+        if amount > 0.0 && !amount.is_nan() {
+            out.preset = lightcraft_develop::PresetMark(Some(crate::cmd::preset_amount::record(preset, amount, current, &out)));
+        }
+        Some(out)
     }
 
     /// Add imported presets. Identical presets (same name, group and settings) already present are
@@ -869,6 +880,35 @@ mod tests {
         let before = s.develop_of(id).unwrap();
         s.execute("preset.apply", &json!({"id": "lc.bright-airy", "amount": 0})).unwrap();
         assert_eq!(s.develop_of(id).unwrap(), before);
+    }
+
+    /// Fork: a preset's amount can still be changed after later edits and a restart: the controls it
+    /// set move by what the amount changes, and the edits made since stay.
+    #[test]
+    fn a_preset_amount_can_be_changed_after_later_edits() {
+        let mut s = Session::with_demo();
+        let id = s.active().unwrap();
+        s.execute("develop.set", &json!({"control": "light.exposure", "value": 2.0})).unwrap();
+        s.execute("preset.apply", &json!({"id": "lc.bright-airy"})).unwrap();
+        let applied = s.develop_of(id).unwrap();
+        // later edits: one on a slider the preset set, one on another
+        s.execute("develop.set", &json!({"control": "light.exposure", "value": applied.light.exposure + 0.2})).unwrap();
+        s.execute("develop.set", &json!({"control": "light.blacks", "value": -30.0})).unwrap();
+        let edited = s.develop_of(id).unwrap();
+        assert_eq!(s.execute("preset.amount", &json!({"amount": 50})).unwrap()["changed"], 1);
+        let half = s.develop_of(id).unwrap();
+        assert!(half.light.exposure > edited.light.exposure, "half the preset is nearer the exposure before it");
+        assert_eq!(half.light.blacks, -30.0, "an edit on a slider the preset didn't set stays");
+        assert_eq!(half.preset.as_ref().map(|p| p.amount), Some(0.5));
+        // saved and read back (as after a restart), the amount still changes
+        let saved: DevelopSettings = serde_json::from_value(serde_json::to_value(&*half).unwrap()).unwrap();
+        assert_eq!(saved.preset.as_ref().map(|p| (p.id.as_str(), p.amount)), Some(("lc.bright-airy", 0.5)));
+        s.execute("preset.amount", &json!({"amount": 100})).unwrap();
+        let back = s.develop_of(id).unwrap();
+        assert!((back.light.exposure - edited.light.exposure).abs() < 1e-9, "the later +0.2 stays: {}", back.light.exposure);
+        // one undo step per change
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.develop_of(id).unwrap().preset.as_ref().map(|p| p.amount), Some(0.5));
     }
 
     /// With no import look, a preset's amount moves the named settings from the photo's current

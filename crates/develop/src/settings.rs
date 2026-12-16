@@ -202,6 +202,49 @@ pub struct DevelopSettings {
     pub calibration: Calibration,
     /// Section on/off toggles (the "eye" buttons on panel headers): section id → enabled.
     pub disabled_sections: Vec<String>,
+    /// Fork: the preset applied last and its amount, so the amount can still be changed later. Not
+    /// written while there is none, so settings without it keep their JSON and `hash64`.
+    #[serde(skip_serializing_if = "PresetMark::is_none")]
+    pub preset: PresetMark,
+}
+
+/// Fork: [`DevelopSettings::preset`], a note about how the settings came about, not part of the
+/// look: settings that render alike are equal whether a preset or the same slider moves made them
+/// (an import recipe and the preset saved from it, a hover preview and the click).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PresetMark(pub Option<AppliedPreset>);
+
+impl PresetMark {
+    pub fn is_none(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
+impl PartialEq for PresetMark {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::ops::Deref for PresetMark {
+    type Target = Option<AppliedPreset>;
+    fn deref(&self) -> &Option<AppliedPreset> {
+        &self.0
+    }
+}
+
+/// Fork: a preset applied to a photo ([`DevelopSettings::preset`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AppliedPreset {
+    /// The preset's id and name (as it was called when applied).
+    pub id: String,
+    pub name: String,
+    /// 1.0 = 100 %.
+    pub amount: f64,
+    /// The photo's values before the preset of the numeric controls it changed (control id → value).
+    pub before: std::collections::BTreeMap<String, f64>,
 }
 
 impl Default for DevelopSettings {
@@ -236,6 +279,7 @@ impl Default for DevelopSettings {
             enhance: Enhance::default(),
             calibration: Calibration::default(),
             disabled_sections: Vec::new(),
+            preset: PresetMark(None),
         }
     }
 }

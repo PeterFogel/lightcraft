@@ -16,6 +16,40 @@ use crate::theme::Tokens;
 use crate::widgets::{divider, icon_button, register, slider};
 use crate::{HoverPreview, LightcraftApp};
 
+/// Fork: the Amount of the preset the active photo was given last, remembered on the photo
+/// (`preset.amount`), so it can be changed after other edits, on another day or after a restart.
+/// Right after a preset is applied the slider above (which replaces that undo step, for every
+/// photo it went on) shows instead.
+fn remembered_amount(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+    let Some(id) = app.session.active() else { return };
+    let Some(applied) = app.session.develop_of(id).and_then(|d| d.preset.0.clone()) else { return };
+    if !app.session.presets.iter().any(|p| p.id == applied.id) {
+        return;
+    }
+    let t = Tokens::get(ui.ctx());
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 8, bottom: 0 }).show(ui, |ui| {
+        let r = ui.add(
+            egui::Label::new(egui::RichText::new(crate::i18n::tr_format!("Preset: {name}", name = applied.name)).size(11.5).color(t.text_label))
+                .truncate(),
+        );
+        register(ui, "presetAmount:name", r.rect);
+    });
+    let spec = ControlSpec {
+        id: "presetAmount",
+        label: "Amount",
+        section: Section::Profile,
+        min: 0.0,
+        max: 200.0,
+        default: 100.0,
+        step: 1.0,
+        decimals: 0,
+        track: Track::Plain,
+    };
+    let out = slider(ui, &spec, applied.amount * 100.0, true, None);
+    crate::panels::edit::apply_slider_out(app, &spec, out, |app, v| app.run("preset.amount", json!({"amount": v})));
+    divider(ui);
+}
+
 /// Long edge of preset thumbnails (px).
 const THUMB_EDGE: usize = 128;
 
@@ -151,10 +185,13 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                 }
             }
             divider(ui);
-        } else if last.is_some_and(|last| last.is_stale(&app.session)) {
-            // kept across a switch to another photo and back (the slider returns with it); gone once
-            // a later edit, undo or redo owns the step
-            ui.data_mut(|d| d.remove::<AppliedPreset>(amt_id));
+        } else {
+            if last.is_some_and(|last| last.is_stale(&app.session)) {
+                // kept across a switch to another photo and back (the slider returns with it); gone once
+                // a later edit, undo or redo owns the step
+                ui.data_mut(|d| d.remove::<AppliedPreset>(amt_id));
+            }
+            remembered_amount(app, ui);
         }
         let active = app.session.active();
         let marked = AppliedByPhoto::of(ui.ctx(), &app.session, active);

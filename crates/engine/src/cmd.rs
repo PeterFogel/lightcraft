@@ -15,6 +15,7 @@ pub mod curves;
 pub mod dcp_profiles;
 pub(crate) mod denoise;
 mod develop;
+pub mod preset_amount;
 pub(crate) use develop::{prepare_photo_for_wb_partial, wb_partial_names_one_field};
 mod edit;
 mod export;
@@ -156,6 +157,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(match_edited::specs());
         v.extend(fuji_recipe::specs());
         v.extend(recipe_profile::specs());
+        v.extend(preset_amount::specs());
         v.extend(color::specs());
         v.extend(curves::specs());
         v.extend(masks::specs());

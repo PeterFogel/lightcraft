@@ -121,6 +121,12 @@
   grain, so a raw shot with another recipe (or before you had it) looks as if shot with this one. Automation:
   `recipe.makeProfile`, `develop.applyRecipe`.
 
+### Fork: a preset's Amount stays adjustable
+- A photo remembers the preset it was given last and at what amount. The Presets panel shows its name and an Amount
+  slider whenever that photo is active, also after other edits, on another day or after a restart; moving it changes
+  only what the preset changed, so later edits stay. A profile, curve or mask the preset set stays as applied.
+  Automation: `preset.amount`.
+
 ### Fork: a preview-only raw says so once, over the photo
 - A raw LightCraft can't decode yet keeps its Preview only pill at the top of the loupe, and the Edit and Info panels
   no longer repeat the notice. Clicking the pill opens the explanation, the decoder's reason and Reload from Disk.
