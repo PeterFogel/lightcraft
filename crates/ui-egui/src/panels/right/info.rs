@@ -6,6 +6,7 @@ pub(super) fn info(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     let t = Tokens::get(ui.ctx());
     padded(ui, |ui| {
         camera_card(ui, &p);
+        recipe_card(app, ui, id);
         ui.add_space(6.0);
         if let Some(why) = &p.preview_only {
             if crate::widgets::preview_only_notice(ui, "info", why) {
@@ -285,6 +286,51 @@ fn camera_card(ui: &mut egui::Ui, p: &lightcraft_catalog::Photo) {
             register(ui, "info:focus", r.response.rect);
         }
     });
+}
+
+/// Fork: the Fujifilm recipe the photo was shot with (`photo.fujiRecipe`, read once per photo and
+/// kept for the session), and a button that starts the raw's settings from it.
+fn recipe_card(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+    let key = egui::Id::unique(("fuji-recipe", id.0));
+    let recipe: serde_json::Value = match ui.ctx().data(|d| d.get_temp::<serde_json::Value>(key)) {
+        Some(v) => v,
+        None => {
+            let v = app.session.execute("photo.fujiRecipe", &json!({"id": id.0})).unwrap_or_default();
+            ui.ctx().data_mut(|d| d.insert_temp(key, v.clone()));
+            v
+        }
+    };
+    let Some(rows) = recipe["rows"].as_array().filter(|r| !r.is_empty()) else { return };
+    let t = Tokens::get(ui.ctx());
+    ui.add_space(6.0);
+    let r = egui::Frame::NONE.fill(t.canvas).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let dim = |s: &str| egui::RichText::new(s.to_string()).size(12.0).color(t.text_label);
+        ui.label(egui::RichText::new(crate::i18n::tr("Camera recipe")).size(12.0).color(t.text));
+        ui.add_space(4.0);
+        // label at the left, value at the right edge: a long pair ("Color Chrome FX Blue", "Classic Chrome") stays inside
+        for row in rows {
+            ui.horizontal(|ui| {
+                ui.label(dim(crate::i18n::tr(row["label"].as_str().unwrap_or(""))));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(row["value"].as_str().unwrap_or("")).size(12.0).color(t.text)).truncate());
+                });
+            });
+        }
+        let is_raw = app.session.catalog.photo(id).is_some_and(|p| p.kind == lightcraft_catalog::MediaKind::Raw);
+        if is_raw {
+            ui.add_space(6.0);
+            if let Some(name) = recipe["filmSimulation"].as_str()
+                && recipe["profile"].is_null()
+            {
+                ui.label(dim(&crate::i18n::tr_format!("No imported profile for {name}", name = name)));
+            }
+            if text_button(ui, "info:applyRecipe", "Apply Camera Recipe", false).clicked() {
+                let _ = app.run("develop.applyFujiRecipe", json!({"ids": [id.0]}));
+            }
+        }
+    });
+    register(ui, "info:recipe", r.response.rect);
 }
 
 /// The camera's focus mode, AF area and tracking in the interface language ("AF-C · Wide · Animal Eye

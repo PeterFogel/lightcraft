@@ -127,6 +127,16 @@ pub(super) fn import_tab(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens)
         t,
         "On import, a JPEG or HEIF with the same name as a raw in the same folder goes into a collapsed stack with the raw. The raw is on top, or the JPEG/HEIF when the raw shows only its embedded preview. Ratings, flags and deletes still apply to each file on its own. Photo › Stack › Stack RAW+JPEG Pairs does the same for photos already in the library.",
     );
+    // fork
+    let mut recipe = d.apply_fuji_recipe;
+    if check(ui, "settings.importApplyFujiRecipe", &mut recipe, "Start Fujifilm raws from the camera recipe") {
+        let _ = app.run("library.preferences", json!({"import": {"applyFujiRecipe": recipe}}));
+    }
+    hint(
+        ui,
+        t,
+        "A raw takes the profile named after its film simulation (import the Fuji profiles first) and the recipe's dynamic range, highlight and shadow tone, colour, clarity, grain and Color Chrome. Photo › Color & Retouch › Apply Camera Recipe does the same for photos already in the library.",
+    );
     heading(ui, t, "XMP sidecars");
     let mut xmp = app.session.xmp;
     if check(ui, "settings.autoWriteXmp", &mut xmp.auto_write, "Automatically write changes into XMP sidecars") {

@@ -367,7 +367,21 @@ pub fn commit_prepared(s: &mut Session, opts: &ImportOptions, now: &str, prepare
     if opts.pair_raw_jpeg && !opts.local {
         report.paired = stack_raw_jpeg_pairs(s, &report);
     }
+    apply_fuji_recipes(s, opts, &report);
     Ok(report)
+}
+
+/// Fork ([`ImportDefaults::apply_fuji_recipe`](crate::import::ImportDefaults)): each Fujifilm raw this
+/// batch added starts from the camera recipe in its file. Its own undo step, merged into the
+/// import's like the pairing's; a failure leaves the photos as imported (a warning in the log).
+fn apply_fuji_recipes(s: &mut Session, opts: &ImportOptions, report: &ImportReport) {
+    if !s.import_defaults.apply_fuji_recipe || opts.local {
+        return;
+    }
+    let ids: Vec<PhotoId> = report.imported.iter().map(|id| PhotoId(*id)).collect();
+    if let Err(e) = crate::cmd::fuji_recipe::apply_to(s, &ids) {
+        log::warn!("import: applying camera recipes: {e}");
+    }
 }
 
 /// The undo step of stacking RAW+JPEG pairs (on import and by `stack.rawJpegPairs`).

@@ -23,6 +23,7 @@ mod face_models;
 mod face_recognize;
 pub mod filters;
 mod focus;
+pub(crate) mod fuji_recipe;
 pub mod geocode;
 pub mod keywords;
 pub mod lens_refresh;
@@ -152,6 +153,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(library::specs());
         v.extend(develop::specs());
         v.extend(match_edited::specs());
+        v.extend(fuji_recipe::specs());
         v.extend(color::specs());
         v.extend(curves::specs());
         v.extend(masks::specs());

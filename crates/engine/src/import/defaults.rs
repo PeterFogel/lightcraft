@@ -45,6 +45,10 @@ pub struct ImportDefaults {
     /// Import; the default of `library.import`'s `pairRawJpeg`). Fork: on by default, so a camera
     /// set to RAW+JPEG shows each picture once and the camera's JPEG is a hover away.
     pub pair_raw_jpeg: bool,
+    /// Fork: start each imported Fujifilm raw from the camera recipe in its file
+    /// (`develop.applyFujiRecipe`): the profile named after its film simulation, DR, tone, colour,
+    /// grain. On by default.
+    pub apply_fuji_recipe: bool,
 }
 
 impl Default for ImportDefaults {
@@ -62,6 +66,7 @@ impl Default for ImportDefaults {
             auto_album: None,
             show_on_card: false,
             pair_raw_jpeg: true,
+            apply_fuji_recipe: true,
         }
     }
 }
