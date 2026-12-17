@@ -1,4 +1,4 @@
-//! Auto Settings decodes a selection off the UI thread and commits it as one undo step.
+//! Auto Settings and Color Cast Auto decode a selection off the UI thread and commit it as one undo step.
 use crate::LightcraftApp;
 use lightcraft_catalog::{Op, PhotoId};
 use lightcraft_develop::DevelopSettings;
@@ -8,6 +8,23 @@ use serde_json::{Value, json};
 use std::sync::{Arc, atomic::AtomicBool};
 
 const LABEL: &str = "Auto Settings";
+
+/// What is set on each photo.
+#[derive(Clone, Copy)]
+enum Job {
+    Tone,
+    /// Color Cast Auto, with its strength (0..1).
+    Cast(f32),
+}
+impl Job {
+    /// The command, its task's label and its undo step's.
+    fn names(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Job::Tone => ("develop.auto", LABEL, "Auto"),
+            Job::Cast(_) => ("develop.castAuto", "Remove Color Cast", "Color Cast Auto"),
+        }
+    }
+}
 struct Input {
     id: PhotoId,
     settings: Arc<DevelopSettings>,
@@ -15,11 +32,13 @@ struct Input {
     info: SourceInfo,
 }
 struct Prepared {
+    job: Job,
     library: u64,
     commits: u64,
     inputs: Vec<Input>,
 }
 struct Completed {
+    job: Job,
     library: u64,
     commits: u64,
     /// Each photo's settings as they were read, and with Auto.
@@ -28,17 +47,17 @@ struct Completed {
     skipped: usize,
 }
 
-fn prepare(app: &mut LightcraftApp, params: &Value) -> Result<Prepared, String> {
+fn prepare(app: &mut LightcraftApp, params: &Value, job: Job) -> Result<Prepared, String> {
     let ids = app.session.targets(params).map_err(|e| e.to_string())?;
     let mut inputs = Vec::with_capacity(ids.len());
     for id in ids {
-        let photo = app.session.catalog.photo(id).ok_or("Auto Settings: no such photo")?.clone();
-        let settings = app.session.develop_of(id).ok_or("Auto Settings: no develop settings")?;
+        let photo = app.session.catalog.photo(id).ok_or_else(|| format!("{}: no such photo", job.names().1))?.clone();
+        let settings = app.session.develop_of(id).ok_or_else(|| format!("{}: no develop settings", job.names().1))?;
         let info = app.session.source_info(id);
         let source = app.session.media.source_ref(&photo, SourceLevel::Thumb);
         inputs.push(Input { id, settings, source, info });
     }
-    Ok(Prepared { library: app.session.library_generation(), commits: app.session.commits(), inputs })
+    Ok(Prepared { job, library: app.session.library_generation(), commits: app.session.commits(), inputs })
 }
 impl Prepared {
     fn run(self, progress: Option<&lightcraft_engine::activity::TaskHandle>) -> Result<Completed, String> {
@@ -48,7 +67,7 @@ impl Prepared {
         let mut skipped = 0;
         for (i, input) in self.inputs.into_iter().enumerate() {
             if progress.is_some_and(|p| p.is_cancelled()) {
-                return Err("Auto Settings cancelled".into());
+                return Err(format!("{} cancelled", self.job.names().1));
             }
             // a photo that can't be read (offline, no decoder) is left out, not the whole selection
             let source = match input.source.load_source() {
@@ -60,42 +79,56 @@ impl Prepared {
                 }
             };
             let info = source.info_or(input.info);
-            let auto = lightcraft_pipeline::auto::auto_tone(&source.image, &info, &input.settings);
-            let mut develop = (*input.settings).clone();
-            develop.light.exposure = auto.exposure;
-            develop.light.contrast = auto.contrast;
-            develop.light.highlights = auto.highlights;
-            develop.light.shadows = auto.shadows;
-            develop.light.whites = auto.whites;
-            develop.light.blacks = auto.blacks;
-            develop.color.vibrance = auto.vibrance;
-            develop.color.saturation = auto.saturation;
+            let develop = match self.job {
+                Job::Tone => {
+                    let auto = lightcraft_pipeline::auto::auto_tone(&source.image, &info, &input.settings);
+                    let mut develop = (*input.settings).clone();
+                    develop.light.exposure = auto.exposure;
+                    develop.light.contrast = auto.contrast;
+                    develop.light.highlights = auto.highlights;
+                    develop.light.shadows = auto.shadows;
+                    develop.light.whites = auto.whites;
+                    develop.light.blacks = auto.blacks;
+                    develop.color.vibrance = auto.vibrance;
+                    develop.color.saturation = auto.saturation;
+                    develop
+                }
+                Job::Cast(strength) => match lightcraft_pipeline::cast::auto_cast(&source.image, &info, &input.settings, strength) {
+                    Some(develop) => develop,
+                    None => {
+                        failed.get_or_insert_with(|| "a black and white photo has no color cast to remove".into());
+                        skipped += 1;
+                        continue;
+                    }
+                },
+            };
             settings.push((input.id, input.settings, develop));
             if let Some(p) = progress {
                 p.progress(i as u64 + 1, total);
             }
         }
         if progress.is_some_and(|p| p.is_cancelled()) {
-            return Err("Auto Settings cancelled".into());
+            return Err(format!("{} cancelled", self.job.names().1));
         }
         if let (true, Some(error)) = (settings.is_empty(), failed) {
             return Err(error);
         }
-        Ok(Completed { library: self.library, commits: self.commits, settings, skipped })
+        Ok(Completed { job: self.job, library: self.library, commits: self.commits, settings, skipped })
     }
 }
 fn apply(app: &mut LightcraftApp, completed: Completed) -> Result<usize, String> {
+    let (command, label, step) = completed.job.names();
     // An undo or a live edit changes a photo's settings without a commit: compare the settings too.
     let moved = completed.settings.iter().any(|(id, before, _)| app.session.develop_of(*id).is_none_or(|now| now != *before));
     if app.session.library_generation() != completed.library || app.session.commits() != completed.commits || moved {
-        return Err("Auto Settings was not applied because the library changed; try again".into());
+        return Err(format!("{label} was not applied because the library changed; try again"));
     }
-    let ops: Vec<Op> = completed.settings.into_iter().filter_map(|(id, _, d)| app.session.develop_op(id, d, "Auto")).collect();
+    let ops: Vec<Op> = completed.settings.into_iter().filter_map(|(id, _, d)| app.session.develop_op(id, d, step)).collect();
     if !ops.is_empty() {
         // through the command wrapper, so sidecars and the durable save follow as for any edit
         app.session
-            .execute_fn("develop.auto", |s| {
-                s.commit("Auto", Op::Batch { ops })?;
+            .execute_fn(command, |s| {
+                s.commit(step, Op::Batch { ops })?;
                 Ok(Value::Null)
             })
             .map_err(|e| e.to_string())?;
@@ -103,21 +136,30 @@ fn apply(app: &mut LightcraftApp, completed: Completed) -> Result<usize, String>
     Ok(completed.skipped)
 }
 pub(crate) fn command(app: &mut LightcraftApp, params: &Value) -> Result<Value, String> {
-    if app.tasks.is_running(LABEL) {
-        return Err("Auto Settings is already running".into());
+    start(app, params, Job::Tone)
+}
+/// `develop.castAuto` on the selection.
+pub(crate) fn cast_command(app: &mut LightcraftApp, params: &Value) -> Result<Value, String> {
+    let strength = lightcraft_engine::cmd::cast_auto_strength(params).map_err(|e| e.to_string())?;
+    start(app, params, Job::Cast(strength))
+}
+fn start(app: &mut LightcraftApp, params: &Value, job: Job) -> Result<Value, String> {
+    let label = job.names().1;
+    if app.tasks.is_running(label) {
+        return Err(format!("{label} is already running"));
     }
-    let prepared = prepare(app, params)?;
+    let prepared = prepare(app, params, job)?;
     let count = prepared.inputs.len();
     let cancel = Arc::new(AtomicBool::new(false));
     crate::tasks::spawn_tracked(
         app,
-        LABEL,
+        label,
         "auto",
         cancel,
         move |progress| prepared.run(Some(&progress)),
-        |app, ctx, result| match result.and_then(|done| apply(app, done)) {
-            Ok(0) => app.toast(ctx, crate::i18n::tr("Auto Settings").to_owned()),
-            Ok(skipped) => app.toast(ctx, format!("{}: {skipped} photo(s) could not be read", crate::i18n::tr("Auto Settings"))),
+        move |app, ctx, result| match result.and_then(|done| apply(app, done)) {
+            Ok(0) => app.toast(ctx, crate::i18n::tr(label).to_owned()),
+            Ok(skipped) => app.toast(ctx, format!("{}: {skipped} photo(s) skipped", crate::i18n::tr(label))),
             Err(error) => app.toast(ctx, error),
         },
     )?;
@@ -151,13 +193,33 @@ mod tests {
     #[test]
     fn selection_auto_does_not_overwrite_newer_edits_or_another_library() {
         let mut app = app();
-        let done = prepare(&mut app, &json!({})).unwrap().run(None).unwrap();
+        let done = prepare(&mut app, &json!({}), Job::Tone).unwrap().run(None).unwrap();
         app.session.execute("develop.set", &json!({"control":"light.exposure", "value": 1.25})).unwrap();
         let before = app.session.commits();
         assert!(apply(&mut app, done).is_err());
         assert_eq!(app.session.commits(), before);
-        let done = prepare(&mut app, &json!({})).unwrap().run(None).unwrap();
+        let done = prepare(&mut app, &json!({}), Job::Tone).unwrap().run(None).unwrap();
         app.session = lightcraft_engine::Session::with_demo();
         assert!(apply(&mut app, done).is_err());
+    }
+    #[test]
+    fn color_cast_auto_sets_every_selected_photo_in_one_undo_step() {
+        let mut app = app();
+        let ids: Vec<_> = app.session.catalog.photos().take(3).map(|p| p.id).collect();
+        app.session.execute("library.select", &json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()})).unwrap();
+        let before = app.session.commits();
+        assert!(app.run("develop.castAuto", json!({"strength": 2})).is_err());
+        assert_eq!(app.run("develop.castAuto", json!({})).unwrap()["photos"], 3);
+        let label = Job::Cast(1.0).names().1;
+        assert!(crate::tasks::wait_for(&mut app, &egui::Context::default(), label, std::time::Duration::from_secs(60)));
+        assert_eq!(app.session.commits(), before + 1);
+        // each from its own cast, as the engine's command sets it
+        let cast = |app: &LightcraftApp| ids.iter().map(|id| app.session.develop_of(*id).unwrap().cast).collect::<Vec<_>>();
+        let set = cast(&app);
+        assert!(set.iter().any(|c| !c.is_default()), "{set:?}");
+        app.session.execute("edit.undo", &json!({})).unwrap();
+        assert!(cast(&app).iter().all(|c| c.is_default()));
+        app.session.execute("develop.castAuto", &json!({})).unwrap();
+        assert_eq!(cast(&app), set);
     }
 }

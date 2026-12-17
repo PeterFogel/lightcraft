@@ -242,6 +242,9 @@ pub fn run_ui_command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Re
     if id == "develop.auto" {
         return Some(crate::auto_settings::command(app, p));
     }
+    if id == "develop.castAuto" {
+        return Some(crate::auto_settings::cast_command(app, p));
+    }
     if id == "photo.reload" {
         // the files are read in the background (a raw's decode takes a second or more)
         return crate::reload::command(app, p);
@@ -906,6 +909,11 @@ fn ui_commands_5(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             // {on?}; no params toggles. Shown on photos edited in HDR (see `develop.hdr`).
             app.ui.hdr_visualize = p.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.hdr_visualize);
             Ok(json!({"on": app.ui.hdr_visualize}))
+        }
+        "view.visualizeCast" => {
+            // {on?}; no params toggles. Shown while the Edit panel is open.
+            app.ui.cast_visualize = p.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.cast_visualize);
+            Ok(json!({"on": app.ui.cast_visualize}))
         }
         "view.softProof" => view_soft_proof_command(app, id, p),
         "view.histogram" => {

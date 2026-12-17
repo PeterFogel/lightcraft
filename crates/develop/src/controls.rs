@@ -256,6 +256,7 @@ controls! {
     "cast.midtones.tint" => cast.midtones.tint, "Midtones Tint", Cast, -100, 100, 0, 1, 0, Tint;
     "cast.highlights.temp" => cast.highlights.temp, "Highlights Temp", Cast, -100, 100, 0, 1, 0, Temp;
     "cast.highlights.tint" => cast.highlights.tint, "Highlights Tint", Cast, -100, 100, 0, 1, 0, Tint;
+    "cast.balance" => cast.balance, "Balance", Cast, -100, 100, 0, 1, 0, Centered;
     "cast.skin" => cast.skin, "Protect Skin", Cast, 0, 100, 0, 1, 0, Gradient { from: "#7a7a7a", to: "#d89a78" };
     "effects.texture" => effects.texture, "Texture", Effects, -100, 100, 0, 1, 0, Centered;
     "effects.clarity" => effects.clarity, "Clarity", Effects, -100, 100, 0, 1, 0, Centered;

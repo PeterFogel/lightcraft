@@ -107,6 +107,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     // {on?, color?, sensitivity?}: sharp edges painted over the photo in Detail and Survey
     ("view.focusPeaking", "Focus Peaking", None, "View>Loupe Overlay"),
     ("view.visualizeHdr", "Visualize HDR", None, "View"),
+    ("view.visualizeCast", "Visualize Color Cast", None, ""),
     // in grids S expands/collapses stacks (the engine command it shadows)
     ("view.softProof", "Soft Proofing", Some("S"), "View"),
     ("view.histogram", "Histogram", Some("Cmd+Shift+H"), "Window"),

@@ -607,3 +607,60 @@ fn zero_amount_preset_keeps_as_shot_mode_and_settings() {
     assert_eq!(after, before);
     assert_eq!(after.wb.mode, WbMode::AsShot);
 }
+
+/// Color Cast Auto on a selection: each photo takes back its own cast (a warm one gets a bluer temperature than a
+/// neutral one), in one undo step.
+#[test]
+fn cast_auto_measures_each_selected_photo() {
+    use crate::media::SourceLevel;
+    let mut s = demo();
+    let ids: Vec<lightcraft_catalog::PhotoId> = s.visible_cloned().into_iter().take(2).collect();
+    for (id, warm) in ids.iter().zip([0.0f32, 0.25]) {
+        let mut img = lightcraft_raster::Rgb32f::new(48, 32);
+        for (i, px) in img.data.iter_mut().enumerate() {
+            let v = 0.05 + 0.5 * (i % 48) as f32 / 48.0;
+            *px = [v * (1.0 + warm), v, v * (1.0 - warm)];
+        }
+        let img = std::sync::Arc::new(img);
+        let info = lightcraft_pipeline::SourceInfo { raw: false, ..Default::default() };
+        s.media.insert_with_info(*id, SourceLevel::Thumb, img.clone(), info.clone());
+        s.media.insert_with_info(*id, SourceLevel::Preview, img, info);
+    }
+    let all: Vec<u64> = ids.iter().map(|i| i.0).collect();
+    s.execute("library.select", &json!({"ids": all, "active": ids[0].0})).unwrap();
+    let r = s.execute("develop.castAuto", &json!({})).unwrap();
+    assert_eq!(r["photos"], 2, "{r}");
+    let cast = |s: &Session, i: usize| s.develop_of(ids[i]).unwrap().cast;
+    let (neutral, warm) = (cast(&s, 0), cast(&s, 1));
+    assert!(warm.midtones.temp < neutral.midtones.temp - 10.0, "the warm photo cools more: {warm:?} vs {neutral:?}");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(cast(&s, 0).is_default() && cast(&s, 1).is_default(), "one undo takes both back");
+}
+
+/// Protect Skin on Faces keeps protection to a photo's face regions; a photo without regions and no detector is
+/// left out and says why; `everywhere` goes back to protecting by colour alone.
+#[test]
+fn cast_faces_keeps_skin_protection_to_face_regions() {
+    let mut s = demo();
+    let ids: Vec<lightcraft_catalog::PhotoId> = s.visible_cloned().into_iter().take(2).collect();
+    let mut meta = s.catalog.photo(ids[0]).unwrap().meta.clone();
+    meta.regions.push(lightcraft_meta::Region {
+        rect: lightcraft_geom::Rect { x0: 0.4, y0: 0.2, x1: 0.5, y1: 0.35 },
+        kind: lightcraft_meta::RegionKind::Face,
+        name: None,
+        description: None,
+    });
+    s.catalog.apply(lightcraft_catalog::Op::SetMeta { id: ids[0], meta: Box::new(meta) }).unwrap();
+    let all: Vec<u64> = ids.iter().map(|i| i.0).collect();
+    s.execute("library.select", &json!({"ids": all, "active": ids[0].0})).unwrap();
+    let r = s.execute("develop.castFaces", &json!({})).unwrap();
+    assert_eq!(r["changed"], 1, "{r}");
+    let told = r["needDetector"] == 1 || r["photos"].as_array().unwrap().iter().any(|p| p["id"] == ids[1].0 && p["error"].is_string());
+    assert!(told, "the photo without faces says it needs the detector: {r}");
+    let d = s.develop_of(ids[0]).unwrap();
+    assert_eq!(d.cast_people.as_ref().map(Vec::len), Some(1));
+    assert!(d.cast.skin > 0.0, "asking for it on the faces turns protection on");
+    assert!(s.develop_of(ids[1]).unwrap().cast_people.is_none());
+    s.execute("develop.castFaces", &json!({"ids": [ids[0].0], "everywhere": true})).unwrap();
+    assert!(s.develop_of(ids[0]).unwrap().cast_people.is_none());
+}

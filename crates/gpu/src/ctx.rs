@@ -446,11 +446,13 @@ fn constants() -> String {
     s += &format!("const SHADOW_TINT_K: f32 = {:?};\n", lightcraft_pipeline::colorops::SHADOW_TINT);
     s += &format!("const GAMUT_WARN: f32 = {:?};\n", lightcraft_pipeline::finish::GAMUT_WARN);
     {
-        use lightcraft_pipeline::cast::{COOL_HUE, SKIN_HUE, SKIN_NATURAL, SKIN_PULL, WARM_HUE};
+        use lightcraft_pipeline::cast::{COOL_HUE, PEOPLE_FADE, SKIN_HUE, SKIN_NATURAL, SKIN_PULL, WARM_HUE};
         s += &format!("const CAST_WARM_H: vec2<f32> = vec2<f32>({:?}, {:?});\n", WARM_HUE.0, WARM_HUE.1);
         s += &format!("const CAST_COOL_H: vec2<f32> = vec2<f32>({:?}, {:?});\n", COOL_HUE.0, COOL_HUE.1);
         s += &format!("const CAST_SKIN_H = vec4<f32>({:?}, {:?}, {:?}, {:?});\n", SKIN_HUE[0], SKIN_HUE[1], SKIN_HUE[2], SKIN_HUE[3]);
         s += &format!("const CAST_SKIN_NATURAL: f32 = {SKIN_NATURAL:?};\nconst CAST_SKIN_PULL: f32 = {SKIN_PULL:?};\n");
+        s += &format!("const CAST_PEOPLE_FADE: f32 = {PEOPLE_FADE:?};\n");
+        s += &format!("const CAST_BALANCE_SHIFT: f32 = {:?};\n", lightcraft_pipeline::cast::BALANCE_SHIFT);
     }
     s += &format!("const NCAND: u32 = {}u;\n", lightcraft_pipeline::spots::candidates(1.0).len());
     use lightcraft_pipeline::output::{PROOF_DEST_WARNING, PROOF_DISPLAY_WARNING};
