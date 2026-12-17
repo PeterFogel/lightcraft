@@ -193,8 +193,12 @@ fn load_bytes_now(
         // the samples aren't needed any more (the colour model below reads only the tags)
         raw.data = lightcraft_raw::RawData::U16(Vec::new());
         let hue_sat = camera_look.as_ref().and_then(|p| p.hue_sat.as_ref()).and_then(crate::camera_preview::HueSat::new);
-        // A DNG's own profile look (hue/saturation map, look table), DNG spec chapter 6.
-        let tables = lightcraft_raw::profile::ProfileTables::new(&raw.color.profile, lightcraft_raw::color::illuminant_weight(&raw.color, xy));
+        // A DNG's own profile look (hue/saturation map, look table), DNG spec chapter 6, and an imported profile's grey tint.
+        let tables = lightcraft_raw::profile::ProfileTables::with_tint(
+            &raw.color.profile,
+            lightcraft_raw::color::illuminant_weight(&raw.color, xy),
+            dcp.and_then(|p| p.neutral_tint.as_ref()),
+        );
         let colour = CameraColourModel {
             wb: t.wb,
             matrix: camera_look.as_ref().map(|p| p.matrix.mul(&t.matrix)).unwrap_or(t.matrix),

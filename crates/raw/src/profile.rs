@@ -18,6 +18,11 @@
 //!   brighter than Lightroom's, mean ΔE00 19; without it Lightroom's output is a tight function of
 //!   the hue/saturation map, exposure compensation and tone curve alone).
 //!
+//! - [`NeutralTint`] is LightCraft's own, not a DNG tag of Adobe's: a profile made from a film look that
+//!   tints its greys (green shadows, warm highlights) can't say so in a hue/saturation table, which leaves
+//!   grey alone. It is stored in a private tag of the `.dcp` (other readers skip it) and applied after the
+//!   look table, as a colour gain that follows the pixel's brightness.
+//!
 //! The data is read from the user's own file at run time; nothing here ships profile data.
 //! Values above 1.0 (highlight headroom) keep their headroom: the table's value scale only ever
 //! lowers them, so a lookup can't clip what the scene-referred pipeline still needs.
@@ -410,11 +415,87 @@ impl ProfileLookHueSat for ProfileLook {
     }
 }
 
+/// The private `.dcp` tag holding a [`NeutralTint`]: FLOAT × 4n, `(log2 Y, r, g, b)` per knot.
+pub const NEUTRAL_TINT_TAG: u16 = 65100;
+
+/// A profile's tint of grey by brightness: knots of `(log2 Y, gain r, g, b)`, Y being the linear
+/// ProPhoto luminance after exposure compensation, the gains in linear ProPhoto (each knot's gains keep Y).
+/// Between knots the gains are interpolated linearly in log2 Y; outside them the end knots hold.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NeutralTint {
+    knots: Vec<[f32; 4]>,
+}
+
+impl NeutralTint {
+    /// The most knots a tint may have.
+    pub const MAX_KNOTS: usize = 256;
+
+    /// `None` unless there are 2..=[`Self::MAX_KNOTS`] finite knots in rising log2 Y with gains in 0.25..=4.
+    pub fn new(knots: Vec<[f32; 4]>) -> Option<NeutralTint> {
+        let ok = (2..=Self::MAX_KNOTS).contains(&knots.len())
+            && knots.iter().all(|k| k.iter().all(|v| v.is_finite()) && k[1..].iter().all(|g| (0.25..=4.0).contains(g)))
+            && knots.windows(2).all(|w| w[1][0] > w[0][0]);
+        ok.then_some(NeutralTint { knots })
+    }
+
+    /// The knots, `(log2 Y, r, g, b)`.
+    pub fn knots(&self) -> &[[f32; 4]] {
+        &self.knots
+    }
+
+    /// The gains at luminance `y` (linear; `y ≤ 0` takes the darkest knot).
+    #[inline]
+    pub fn gains(&self, y: f32) -> [f32; 3] {
+        let k = &self.knots;
+        let (first, last) = (k[0], k[k.len() - 1]);
+        // (NaN and y ≤ 0 take the darkest knot)
+        let l = if y > 0.0 { y.log2() } else { f32::NEG_INFINITY };
+        if l.is_nan() || l <= first[0] {
+            return [first[1], first[2], first[3]];
+        }
+        if l >= last[0] {
+            return [last[1], last[2], last[3]];
+        }
+        let i = k.partition_point(|q| q[0] <= l).clamp(1, k.len() - 1);
+        let (a, b) = (k[i - 1], k[i]);
+        let t = (l - a[0]) / (b[0] - a[0]);
+        [a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t]
+    }
+
+    /// Read from a `.dcp`'s first IFD (`None` when the file has no such tag or it doesn't hold a valid tint).
+    pub fn from_dcp(bytes: &[u8]) -> Option<NeutralTint> {
+        let little = match bytes.get(..2)? {
+            b"II" => true,
+            b"MM" => false,
+            _ => return None,
+        };
+        let u16_at = |o: usize| bytes.get(o..o + 2).map(|b| if little { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) });
+        let u32_at = |o: usize| {
+            bytes.get(o..o + 4).map(|b| {
+                let a = [b[0], b[1], b[2], b[3]];
+                if little { u32::from_le_bytes(a) } else { u32::from_be_bytes(a) }
+            })
+        };
+        let ifd = usize::try_from(u32_at(4)?).ok()?;
+        let n = usize::from(u16_at(ifd)?);
+        let entry = (0..n).map(|i| ifd + 2 + 12 * i).find(|&e| u16_at(e) == Some(NEUTRAL_TINT_TAG))?;
+        // FLOAT, a whole number of knots, the values at their offset
+        let count = usize::try_from(u32_at(entry + 4)?).ok()?;
+        if u16_at(entry + 2)? != 11 || count % 4 != 0 || count / 4 > Self::MAX_KNOTS {
+            return None;
+        }
+        let at = if count * 4 <= 4 { entry + 8 } else { usize::try_from(u32_at(entry + 8)?).ok()? };
+        let values: Vec<f32> = (0..count).map(|i| u32_at(at + 4 * i).map(f32::from_bits)).collect::<Option<_>>()?;
+        NeutralTint::new(values.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect())
+    }
+}
+
 /// The tables resolved for one white balance, applied to linear Rec.2020 D65 pixels.
 #[derive(Clone, Debug)]
 pub struct ProfileTables {
     hue_sat: Option<HsvTable>,
     look: Option<HsvTable>,
+    tint: Option<NeutralTint>,
     to_prophoto: [[f32; 3]; 3],
     from_prophoto: [[f32; 3]; 3],
 }
@@ -422,16 +503,21 @@ pub struct ProfileTables {
 impl ProfileTables {
     /// `None` when the profile has no hue/saturation map and no look table.
     pub fn new(look: &ProfileLook, illuminant_weight: f64) -> Option<ProfileTables> {
+        Self::with_tint(look, illuminant_weight, None)
+    }
+
+    /// [`Self::new`] with an imported profile's [`NeutralTint`] (`None` when there is nothing to apply).
+    pub fn with_tint(look: &ProfileLook, illuminant_weight: f64, tint: Option<&NeutralTint>) -> Option<ProfileTables> {
         let hue_sat = look.hue_sat_for(illuminant_weight);
-        if hue_sat.is_none() && look.look_table.is_none() {
+        if hue_sat.is_none() && look.look_table.is_none() && tint.is_none() {
             return None;
         }
         let to: Mat3 = PROPHOTO.from_xyz().mul(&bradford(D65, D50)).mul(&REC2020.to_xyz());
         let from = to.inverse()?;
-        Some(ProfileTables { hue_sat, look: look.look_table.clone(), to_prophoto: to.to_f32(), from_prophoto: from.to_f32() })
+        Some(ProfileTables { hue_sat, look: look.look_table.clone(), tint: tint.cloned(), to_prophoto: to.to_f32(), from_prophoto: from.to_f32() })
     }
 
-    /// Hue/saturation map, then `gain` (exposure compensation), then the look table:
+    /// Hue/saturation map, then `gain` (exposure compensation), then the look table and the neutral tint:
     /// linear Rec.2020 D65 in, linear Rec.2020 D65 out.
     #[inline]
     pub fn apply(&self, rgb: [f32; 3], gain: f32) -> [f32; 3] {
@@ -443,6 +529,11 @@ impl ProfileTables {
         p = p.map(|v| v * gain);
         if let Some(t) = &self.look {
             p = t.apply(p);
+        }
+        if let Some(t) = &self.tint {
+            // ProphotoRGB's luminance row (D50)
+            let g = t.gains(0.288_040_2 * p[0] + 0.711_874_1 * p[1] + 0.000_085_7 * p[2]);
+            p = [p[0] * g[0], p[1] * g[1], p[2] * g[2]];
         }
         let m = &self.from_prophoto;
         std::array::from_fn(|i| m[i][0] * p[0] + m[i][1] * p[1] + m[i][2] * p[2])
