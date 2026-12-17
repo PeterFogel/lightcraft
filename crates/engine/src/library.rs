@@ -312,6 +312,9 @@ struct PrefsFile {
     label_sets: Vec<crate::cmd::manage::LabelSet>,
     /// Imported LUT profiles.
     lut_profiles: Vec<crate::cmd::lut_profiles::LutProfile>,
+    /// The learned personal style (My Style).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    my_style: Option<crate::cmd::my_style::StyleProfile>,
     /// Imported camera profiles (`.dcp`).
     dcp_profiles: Vec<crate::cmd::dcp_profiles::DcpEntry>,
     /// Keyword sets, the one in use, recent keywords.
@@ -677,6 +680,7 @@ impl Session {
         self.mask_tool_effects = prefs.mask_tool_effects;
         self.label_sets = prefs.label_sets;
         self.lut_profiles = prefs.lut_profiles;
+        self.my_style = prefs.my_style;
         crate::cmd::lut_profiles::register_all(self);
         self.dcp_profiles = prefs.dcp_profiles;
         crate::cmd::dcp_profiles::register_all(self, on_disk.then(|| dir.join("Profiles")).as_deref());
@@ -1071,6 +1075,7 @@ impl Session {
             mask_tool_effects: self.mask_tool_effects.clone(),
             label_sets: self.label_sets.clone(),
             lut_profiles: self.lut_profiles.clone(),
+            my_style: self.my_style.clone(),
             dcp_profiles: self.dcp_profiles.clone(),
             keyword_sets: self.keyword_sets.clone(),
             keyword_set: self.keyword_set.clone(),

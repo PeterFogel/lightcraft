@@ -41,6 +41,7 @@ mod match_edited;
 mod merge;
 pub mod metadata;
 pub mod missing;
+pub mod my_style;
 mod organize;
 mod prefs;
 mod preset_files;
@@ -165,6 +166,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(rebuild::specs());
         v.extend(match_colors::specs());
         v.extend(match_edited::specs());
+        v.extend(my_style::specs());
         v.extend(color::specs());
         v.extend(curves::specs());
         v.extend(masks::specs());
