@@ -53,12 +53,29 @@ pub enum SidecarNaming {
 }
 
 /// Library preferences for XMP sidecars.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct XmpPrefs {
     /// Write the sidecar after every change to a photo's metadata or develop settings.
     pub auto_write: bool,
     pub naming: SidecarNaming,
+    /// Leave memory cards alone: automatic writes skip originals on a camera card (see
+    /// [`on_memory_card`]), so the card keeps only what the camera wrote. On by default; an
+    /// explicit Save Metadata to File still writes there.
+    pub skip_cards: bool,
+}
+
+impl Default for XmpPrefs {
+    fn default() -> Self {
+        Self { auto_write: false, naming: SidecarNaming::default(), skip_cards: true }
+    }
+}
+
+/// Whether `original` sits on a camera's memory card: somewhere under a `DCIM` folder (the DCF
+/// layout every camera writes, any spelling). Judged by the path alone, so it also holds while
+/// the card is out and its photos are offline.
+pub fn on_memory_card(original: &str) -> bool {
+    Path::new(original).components().any(|c| c.as_os_str().to_str().is_some_and(|n| n.eq_ignore_ascii_case("DCIM")))
 }
 
 /// The sidecar path for an original, by naming convention.
@@ -1309,8 +1326,9 @@ impl Session {
             return;
         }
         let owners = StemOwners::among(&self.catalog, &ids);
+        let skip_cards = self.xmp.skip_cards;
         for id in ids {
-            if self.catalog.photo(id).is_some_and(|p| file_path(p).is_some() && p.copy_of.is_none()) {
+            if self.catalog.photo(id).is_some_and(|p| file_path(p).is_some_and(|f| !(skip_cards && on_memory_card(f))) && p.copy_of.is_none()) {
                 match self.save_sidecar_with(id, &owners) {
                     Ok(_) => {
                         self.unsaved_sidecars.remove(&id);
@@ -1341,7 +1359,14 @@ impl Session {
         }
         let mut ready = Vec::new();
         for id in self.unsaved_sidecars.clone() {
-            match self.catalog.photo(id).filter(|p| p.copy_of.is_none()).and_then(|p| file_path(p).map(str::to_owned)) {
+            let skip_cards = self.xmp.skip_cards;
+            match self
+                .catalog
+                .photo(id)
+                .filter(|p| p.copy_of.is_none())
+                .and_then(|p| file_path(p).map(str::to_owned))
+                .filter(|f| !(skip_cards && on_memory_card(f)))
+            {
                 None => {
                     self.unsaved_sidecars.remove(&id);
                 }

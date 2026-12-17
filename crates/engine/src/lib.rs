@@ -32,6 +32,7 @@ pub mod denoise;
 pub mod depth;
 pub mod devices;
 pub mod disk_space;
+pub mod disks;
 pub mod display;
 pub mod doc_path;
 mod errors;

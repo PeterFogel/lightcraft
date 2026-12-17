@@ -142,6 +142,9 @@ pub(super) fn import_tab(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens)
     if check(ui, "settings.autoWriteXmp", &mut xmp.auto_write, "Automatically write changes into XMP sidecars") {
         let _ = app.run("library.xmpPreferences", json!({"autoWrite": xmp.auto_write}));
     }
+    if check(ui, "settings.xmpSkipCards", &mut xmp.skip_cards, "Never write sidecars onto a camera's memory card") {
+        let _ = app.run("library.xmpPreferences", json!({"skipCards": xmp.skip_cards}));
+    }
     row(ui, t, crate::i18n::tr("Sidecar names"), |ui| {
         use lightcraft_engine::sidecar::SidecarNaming as N;
         let mut n = xmp.naming;

@@ -374,13 +374,38 @@ pub(crate) fn spoken_rating(rating: u8) -> String {
 
 /// What the failure mark says on hover: why the photo has no thumbnail, in plain words, where to
 /// go from there, and the error itself. (The loupe's pill uses the same two headlines.)
-pub(crate) fn failure_text(offline: bool, error: &str) -> String {
-    let (head, hint) = if offline {
-        (crate::i18n::tr("Original offline · no smart preview"), crate::i18n::tr("Right-click ▸ Locate Missing File… to find it again."))
-    } else {
-        (crate::i18n::tr("This photo can't be opened"), crate::i18n::tr("Right-click ▸ Reload from Disk to try again."))
+/// `disk`: the disconnected disk the original is on, when that is why it is offline.
+pub(crate) fn failure_text(offline: bool, disk: Option<&str>, error: &str) -> String {
+    let (head, hint) = match (offline, disk) {
+        (true, Some(disk)) => (
+            crate::i18n::tr_format!("Disk “{disk}” isn't connected · no smart preview", disk = disk),
+            crate::i18n::tr("Connect it to open the original.").to_string(),
+        ),
+        (true, None) => (
+            crate::i18n::tr("Original offline · no smart preview").to_string(),
+            crate::i18n::tr("Right-click ▸ Locate Missing File… to find it again.").to_string(),
+        ),
+        (false, _) => {
+            (crate::i18n::tr("This photo can't be opened").to_string(), crate::i18n::tr("Right-click ▸ Reload from Disk to try again.").to_string())
+        }
     };
     format!("{head}\n{hint}\n{error}")
+}
+
+/// What a photo whose original is offline says first: which disk to connect when the disk it is
+/// on isn't connected, else that the original is offline. `smart`: a smart preview stands in.
+/// `None` while the original is there (or not known yet).
+pub(crate) fn offline_text(app: &LightcraftApp, photo: &lightcraft_catalog::Photo, smart: bool) -> Option<String> {
+    let lightcraft_catalog::Source::File { path } = &photo.source else { return None };
+    if !app.session.media.availability.is_offline(path) {
+        return None;
+    }
+    Some(match (app.session.disconnected_disk_of(photo), smart) {
+        (Some(disk), true) => crate::i18n::tr_format!("Disk “{disk}” isn't connected · editing the smart preview", disk = disk),
+        (Some(disk), false) => crate::i18n::tr_format!("Disk “{disk}” isn't connected · no smart preview", disk = disk),
+        (None, true) => crate::i18n::tr("Original offline · editing the smart preview").to_string(),
+        (None, false) => crate::i18n::tr("Original offline · no smart preview").to_string(),
+    })
 }
 
 fn stack_tip(collapsed: bool) -> &'static str {
@@ -469,7 +494,8 @@ fn failure_mark(app: &LightcraftApp, ui: &mut egui::Ui, th: &Thumb, t: &Tokens, 
     let target = icon.expand(4.0).intersect(th.rect);
     register(ui, th.surface.widget(Mark::Failed, id), target);
     let offline = matches!(&th.photo.source, lightcraft_catalog::Source::File { path } if app.session.media.availability.is_offline(path));
-    let text = failure_text(offline, error);
+    let disk = if offline { app.session.disconnected_disk_of(th.photo) } else { None };
+    let text = failure_text(offline, disk.as_deref(), error);
     let resp = ui.interact(target, egui::Id::unique((th.surface, "thumb-failed", id.0)), Sense::hover()).on_hover_text(&text);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text.replace('\n', ": ")));
 }
@@ -921,9 +947,11 @@ mod tests {
 
     #[test]
     fn a_missing_original_points_at_locate_and_anything_else_at_reload() {
-        let missing = failure_text(true, "No such file");
+        let missing = failure_text(true, None, "No such file");
         assert!(missing.contains("Original offline") && missing.contains("Locate Missing File") && missing.ends_with("No such file"), "{missing}");
-        let broken = failure_text(false, "bad header");
+        let broken = failure_text(false, None, "bad header");
         assert!(broken.contains("can't be opened") && broken.contains("Reload from Disk") && !broken.contains("Locate"), "{broken}");
+        let unplugged = failure_text(true, Some("X-T30"), "No such file");
+        assert!(unplugged.contains("X-T30") && unplugged.contains("Connect"), "names the disk to connect: {unplugged}");
     }
 }
