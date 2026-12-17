@@ -13,6 +13,10 @@ pub enum ExportFormat {
     Avif,
     /// JPEG XL: lossy (VarDCT) or lossless, 8/16-bit, HDR as Rec. 2020 PQ.
     Jxl,
+    /// HEIC (HEVC in HEIF), the format iPhones and Apple Photos use. Encoded by macOS itself
+    /// (`sips`, Apple's own HEVC encoder), so only on macOS: there is no permissive HEVC encoder
+    /// to ship, and elsewhere the export is refused with the reason ([`crate::export::heic`]).
+    Heic,
     /// The original file, unchanged, with an XMP sidecar holding the edits.
     Original,
     /// A DNG of the raw data (raw photos only), the edits embedded as XMP.
@@ -31,6 +35,7 @@ impl ExportFormat {
             "webp" => Self::Webp,
             "avif" => Self::Avif,
             "jxl" | "jpegxl" | "jpeg-xl" | "jpeg_xl" => Self::Jxl,
+            "heic" | "heif" => Self::Heic,
             "original" => Self::Original,
             "dng" => Self::Dng,
             "rendereddng" | "renderdng" | "render-dng" | "lineardng" => Self::RenderedDng,
@@ -46,6 +51,7 @@ impl ExportFormat {
             Self::Webp => "webp",
             Self::Avif => "avif",
             Self::Jxl => "jxl",
+            Self::Heic => "heic",
             // the original keeps its own extension (see `ExportOptions::file_name_for`)
             Self::Original => "",
             Self::Dng | Self::RenderedDng => "dng",
@@ -205,7 +211,7 @@ pub struct ExportPreset {
 /// crop is the only way to change its shape before export.
 pub fn builtin_presets() -> Vec<ExportPreset> {
     let p = |name: &str, params: serde_json::Value| ExportPreset { name: name.into(), params };
-    vec![
+    let mut presets = vec![
         p("JPEG (Small)", serde_json::json!({"format": "jpeg", "quality": 85, "longEdge": 2048, "colorSpace": "srgb"})),
         p("JPEG (Large)", serde_json::json!({"format": "jpeg", "quality": 92, "longEdge": 0, "colorSpace": "srgb"})),
         p("Original + Settings", serde_json::json!({"format": "original"})),
@@ -217,7 +223,14 @@ pub fn builtin_presets() -> Vec<ExportPreset> {
         ),
         p("Web / Portfolio", serde_json::json!({"format": "jpeg", "quality": 85, "longEdge": 2048, "colorSpace": "srgb", "metadata": "copyright"})),
         p("Full Resolution Master", serde_json::json!({"format": "jpeg", "quality": 95, "longEdge": 0, "colorSpace": "displayP3"})),
-    ]
+    ];
+    if super::heic::unsupported().is_none() && super::params::apple_photos_unsupported().is_none() {
+        // full size, in Photos' own format and colour space, straight into the library; the system
+        // encoder at 65 is about the size of a JPEG at 90 minus a third (measured on X-T30 photos)
+        let params = serde_json::json!({"format": "heic", "quality": 65, "longEdge": 0, "colorSpace": "displayP3", "addToPhotos": true});
+        presets.push(p("Apple Photos (HEIC)", params));
+    }
+    presets
 }
 
 /// Output sharpening target (applied after resizing, in display-encoded values).

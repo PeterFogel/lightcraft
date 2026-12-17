@@ -1729,3 +1729,62 @@ fn a_graphic_past_the_pixel_cap_is_refused_before_it_is_decoded() {
     assert!(e.contains("too large") || e.contains("10000"), "{e}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// HEIC is handed to the system encoder as a lossless PNG carrying the metadata, and what that
+/// encoder writes comes back; a failing encoder's own message is reported, and the temporary
+/// files are gone either way. (A stand-in script plays `sips`, so this runs on every platform.)
+#[cfg(unix)]
+#[test]
+fn heic_goes_through_the_system_encoder_and_cleans_up() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("lc-heic-fake-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = |name: &str, body: &str| {
+        let p = dir.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    };
+    // sips' arguments: -s format heic -s formatOptions Q IN --out OUT; keep the input to look at
+    let keep = dir.join("seen.png");
+    let ok = script("ok", &format!("cp \"$7\" '{}' && printf '\\000\\000\\000\\030ftypheic' > \"$9\"", keep.display()));
+    let fail = script("fail", "echo 'Error: unable to write' >&2; exit 13");
+
+    let m = Metadata { copyright: Some("HEIC test".into()), ..Default::default() };
+    let o = ExportOptions { format: ExportFormat::Heic, ..Default::default() };
+    let e = encode_with_metadata(&test_image(), &ExportOptions { format: ExportFormat::Png, ..o.clone() }, Some(&m)).unwrap();
+    let heic = super::heic::encode_with(&ok, &e, o.quality).unwrap();
+    assert_eq!(heic.get(4..12), Some(&b"ftypheic"[..]));
+    let seen = std::fs::read(&keep).unwrap();
+    assert!(seen.starts_with(b"\x89PNG"), "the encoder is given a PNG");
+    assert!(seen.windows(b"eXIf".len()).any(|w| w == b"eXIf"), "with its EXIF, which carries the capture time");
+
+    let why = super::heic::encode_with(&fail, &e, o.quality).unwrap_err();
+    assert!(why.contains("unable to write"), "{why}");
+    let left: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+        .unwrap()
+        .flatten()
+        .filter(|f| f.file_name().to_string_lossy().starts_with(&format!("lightcraft-heic-{}-", std::process::id())))
+        .collect();
+    assert!(left.is_empty(), "temporary files left: {left:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Without the system encoder a HEIC export is refused up front, with the reason, and offered nowhere.
+#[test]
+fn heic_is_refused_where_the_system_cannot_encode_it() {
+    let asked = json!({"format": "heic"});
+    let has_preset = builtin_presets().iter().any(|p| p.params["format"] == "heic");
+    match super::heic::unsupported() {
+        Some(why) => {
+            let e = ExportOptions::from_params(&asked).unwrap_err().to_string();
+            assert!(e.contains(why), "{e}");
+            assert!(encode_image(&test_image(), &ExportOptions::from_json(&asked)).unwrap_err().contains(why));
+            assert!(!has_preset);
+        }
+        None => {
+            assert_eq!(ExportOptions::from_params(&asked).unwrap().format, ExportFormat::Heic);
+            assert!(has_preset);
+        }
+    }
+}

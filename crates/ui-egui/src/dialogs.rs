@@ -1493,6 +1493,7 @@ fn export_format_rows(ui: &mut egui::Ui, t: &Tokens, opts: &mut ExportOptions) {
             (F::Webp, "WebP", "webp"),
             (F::Avif, "AVIF", "avif"),
             (F::Jxl, "JPEG XL", "jxl"),
+            (F::Heic, "HEIC", "heic"),
             (F::Dng, "DNG", "dng"),
             (F::Original, "Original files", "original"),
         ],
@@ -1503,6 +1504,10 @@ fn export_format_rows(ui: &mut egui::Ui, t: &Tokens, opts: &mut ExportOptions) {
     }
     if matches!(opts.format, F::Dng | F::RenderedDng) {
         choices(ui, "DNG of", "exportDngKind", &[(F::Dng, "Raw data"), (F::RenderedDng, "Rendered photo")], &mut opts.format);
+    }
+    if opts.format == F::Heic && lightcraft_engine::export::heic::unsupported().is_some() {
+        let note = "HEIC export needs macOS (it uses the system's own HEVC encoder)";
+        ui.label(egui::RichText::new(crate::i18n::tr(note)).color(t.text_dim));
     }
     if !opts.format.is_rendered() {
         let note = if opts.format == F::Dng {
@@ -1586,7 +1591,7 @@ fn export_quality_rows(ui: &mut egui::Ui, opts: &mut ExportOptions, limit_kb: &m
         let tip = "Mathematically lossless: every pixel is kept exactly (larger files)";
         ui.checkbox(&mut opts.jxl_lossless, crate::i18n::tr("Lossless")).on_hover_text(crate::i18n::tr(tip));
     }
-    if matches!(opts.format, F::Jpeg | F::Avif) || (opts.format == F::Jxl && !opts.jxl_lossless) {
+    if matches!(opts.format, F::Jpeg | F::Avif | F::Heic) || (opts.format == F::Jxl && !opts.jxl_lossless) {
         let mut q = opts.quality as f64;
         if num(ui, &QUALITY, &mut q) {
             opts.quality = q as u8;
