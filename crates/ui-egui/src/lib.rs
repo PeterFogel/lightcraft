@@ -20,6 +20,7 @@ pub mod canvas_keys;
 pub mod channel;
 mod command_error;
 pub mod control;
+pub mod delete_rejected;
 pub mod destination;
 pub mod dialogs;
 pub mod docking;

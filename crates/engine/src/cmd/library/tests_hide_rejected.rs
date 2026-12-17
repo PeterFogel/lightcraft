@@ -146,3 +146,21 @@ fn while_filters_are_off_it_turns_filtering_on() {
     assert!(!s.filters_off(), "a filter change forgets the one put aside, as library.filter does");
     assert_eq!(shown(&mut s), vec![1, 3, 4]);
 }
+
+/// Fork: `library.deleteRejected` (the top bar's Delete Rejected button).
+#[test]
+fn delete_rejected_finds_the_rejects_the_filter_hides_and_moves_only_what_was_shown() {
+    let mut s = session().unwrap();
+    s.execute("library.hideRejected", &json!({})).unwrap();
+    let r = s.execute("library.deleteRejected", &json!({"dryRun": true})).unwrap();
+    let mut listed: Vec<u64> = serde_json::from_value(r["ids"].clone()).unwrap();
+    listed.sort();
+    assert_eq!(listed, vec![2, 5], "hidden by the filter, still found");
+    assert!(s.catalog.photos().all(|p| !p.deleted), "a dry run moves nothing");
+    // the preview showed 2 only (5 was rejected after it opened): 5 stays
+    s.execute("library.deleteRejected", &json!({"ids": [2, 3]})).unwrap();
+    let deleted: Vec<u64> = s.catalog.photos().filter(|p| p.deleted).map(|p| p.id.0).collect();
+    assert_eq!(deleted, vec![2], "only a shown photo that is still rejected");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(s.catalog.photos().all(|p| !p.deleted), "one undo step brings it back");
+}

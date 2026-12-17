@@ -41,6 +41,10 @@ pub struct UiState {
     /// (`crate::frame_rate`). A debugging aid, never saved; `LIGHTCRAFT_FPS=1` starts with it on.
     #[serde(skip)]
     pub frame_rate: bool,
+    /// Fork: the rejected photos where the grid looks, for the top bar's Delete Rejected button,
+    /// with what they were worked out for (library revision and view), so it is asked once per change.
+    #[serde(skip)]
+    pub rejected_cache: Option<(String, Vec<u64>)>,
     pub view: ViewMode,
     pub left_panel: bool,
     pub right: RightPanel,
@@ -696,6 +700,7 @@ impl Default for UiState {
             settings: AppSettings::default(),
             window_fullscreen: None,
             filter_bar: false,
+            rejected_cache: None,
             local_roots: Vec::new(),
             local_browse_root: None,
             compare: None,

@@ -335,6 +335,11 @@ pub enum Dialog {
     ConfirmDelete {
         count: usize,
     },
+    /// Fork: the top bar's Delete Rejected button: the rejected photos where the grid looks, shown
+    /// before they move to Recently Deleted (`library.deleteRejected`).
+    DeleteRejected {
+        ids: Vec<u64>,
+    },
     /// Confirm moving photos dropped on a Folders row into that folder on disk
     /// (`photo.moveToFolder`). `name`: the folder's name, as the question says it.
     MovePhotos {

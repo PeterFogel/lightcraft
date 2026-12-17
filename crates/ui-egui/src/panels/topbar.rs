@@ -47,7 +47,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             let bar = Rect::from_min_max(pos2(full.left() - left as f32, full.top()), pos2(full.right() + 12.0, full.bottom()));
             // The field stops short of the filter icon and the seven icons on the right; centred,
             // it is twice the room between the window's centre and them.
-            let mut sw = 640.0f32.min(2.0 * (full.right() - 310.0 - bar.center().x)).max(190.0);
+            let mut sw = 640.0f32.min(2.0 * (full.right() - 340.0 - bar.center().x)).max(190.0);
             if !app.native_menu {
                 // leave room for the in-window menus left of the (centred) search field
                 let menus_right = full.left() + 140.0 + crate::menubar::bar_width(ui) + 24.0;
@@ -61,6 +61,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             nav_buttons(app, ui, search_left);
             search_field(app, ui, &t, sr);
             filter_button(app, ui, &t, sr);
+            crate::delete_rejected::button(app, ui, &t, Rect::from_center_size(pos2(sr.right() + 52.0, sr.center().y), vec2(28.0, 28.0)));
             let x = right_icons(app, ui, &t, full);
             appearance_button(app, ui, &t, full, x);
         });

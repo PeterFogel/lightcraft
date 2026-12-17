@@ -855,6 +855,40 @@ pub fn specs() -> Vec<CommandSpec> {
                 Ok(json!({"changed": n}))
             }
         ),
+        // fork: Peter's "delete the rejects" button beside the filter icon
+        cmd!(
+            "library.deleteRejected",
+            "Delete Rejected Photos…",
+            [],
+            None,
+            "{dryRun?: bool, ids?: [..]} → {ids, count, deleted} — the rejected photos where the grid looks (its folder, album or the library; whatever the filter bar hides), in the grid's order. `dryRun` only lists them. Without it they move to Recently Deleted, files on disk stay, one undo step; a RAW+JPEG pair goes as a whole. `ids` (the list a preview showed) limits the move to those that are still rejected there",
+            always,
+            |s, p| {
+                let mut ids = s.rejected_in_view();
+                if let Some(asked) = p.get("ids") {
+                    let asked: Vec<u64> =
+                        serde_json::from_value(asked.clone()).map_err(|_| bad("library.deleteRejected", "ids is a list of photo ids"))?;
+                    ids.retain(|id| asked.contains(&id.0));
+                }
+                let listed: Vec<u64> = ids.iter().map(|id| id.0).collect();
+                if p.get("dryRun").and_then(Value::as_bool).unwrap_or(false) || ids.is_empty() {
+                    return Ok(json!({"ids": listed, "count": listed.len(), "deleted": 0}));
+                }
+                let before = s.visible_cloned();
+                let mut targets = ids;
+                let partners: Vec<PhotoId> =
+                    targets.iter().filter_map(|id| s.catalog.raw_jpeg_pair_stack(*id)).flat_map(|pair| [pair.raw, pair.jpeg]).collect();
+                for id in partners {
+                    if !targets.contains(&id) {
+                        targets.push(id);
+                    }
+                }
+                s.end_interaction()?;
+                let n = mark_deleted(s, &targets, "Delete Rejected Photos")?;
+                select_after_deletion(s, &before);
+                Ok(json!({"ids": listed, "count": listed.len(), "deleted": n}))
+            }
+        ),
         cmd!(
             "photo.restore",
             "Restore",

@@ -1488,6 +1488,17 @@ impl Session {
         &self.visible
     }
 
+    /// Fork: the rejected photos where the grid looks (its source: folder, album, the library), whatever the
+    /// filter bar hides, in the grid's order (`library.deleteRejected`). None in Recently Deleted.
+    pub fn rejected_in_view(&self) -> Vec<PhotoId> {
+        use lightcraft_catalog::Flag;
+        if self.source == LibrarySource::RecentlyDeleted {
+            return Vec::new();
+        }
+        let f = self.view_filter(self.source, &Filter { flags: vec![Flag::Reject], ..Default::default() });
+        self.catalog.query(&f, &self.sort)
+    }
+
     /// `source` as a filter over `base` (the filter bar's, or none), with the folder it shows.
     fn view_filter(&self, source: LibrarySource, base: &Filter) -> Filter {
         let mut f = source.to_filter(base, &self.catalog);
