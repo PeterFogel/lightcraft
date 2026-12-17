@@ -1,17 +1,23 @@
 //! Patches of the photo arranged after a drawing: the hole of a Rebuild spot gets real pixels from
-//! the rest of its box, each patch picked because its blurred look matches the blurred drawing
-//! there (PatchMatch: C. Barnes, E. Shechtman, A. Finkelstein, D. B. Goldman, *PatchMatch: A
-//! Randomized Correspondence Algorithm for Structural Image Editing*, SIGGRAPH 2009: random start,
-//! propagation from neighbours, shrinking random search). The drawing decides what goes where, the
-//! photo gives the grain and texture; the result's coarse tones are then matched to the drawing.
-//! Deterministic (a fixed-seed hash RNG).
+//! the rest of its box. A first round picks each patch because its blurred look matches the blurred
+//! drawing there; later rounds match whole patches of that estimate at a finer look, the hole's own
+//! pixels included, so neighbouring patches come to agree and the leaves, bricks or grain read as
+//! one surface instead of a collage (PatchMatch: C. Barnes, E. Shechtman, A. Finkelstein,
+//! D. B. Goldman, *PatchMatch: A Randomized Correspondence Algorithm for Structural Image
+//! Editing*, SIGGRAPH 2009: random start, propagation from neighbours, shrinking random search).
+//! The drawing decides what goes where, the photo gives the texture; the result's coarse tones are
+//! then matched to the drawing. Deterministic (a fixed-seed hash RNG).
 
 use lightcraft_raster::Rgb32f;
 
-/// Patch radius and the step its samples are taken at (the look is blurred, so every other pixel).
+/// Patch radius.
 const PATCH: i32 = 4;
-const STEP: i32 = 2;
-const PASSES: usize = 5;
+/// The result keeps the drawing's tones blurred by this many times the look's blur.
+const ANCHOR: f32 = 4.0;
+/// Rounds at the photo's full sharpness, and how much a hole pixel's estimate counts in a match
+/// there (a pixel of the photo counts 1).
+const SHARP_ROUNDS: usize = 6;
+const HOLE_TRUST: f32 = 0.3;
 /// Votes come from the patches of this many neighbours each way.
 const VOTE: i32 = 1;
 
@@ -46,10 +52,7 @@ pub fn fill(tgt: &[[f32; 3]], drawn: &[[f32; 3]], hole: &[bool], w: usize, h: us
         return None;
     }
     let (wi, hi) = (w as i32, h as i32);
-    // the look both sides are compared by: the drawing in the hole, the photo elsewhere, blurred,
-    // on a square-root scale (shadows count as much as highlights)
     let wanted: Vec<[f32; 3]> = (0..w * h).map(|i| if hole[i] { drawn[i] } else { tgt[i] }).collect();
-    let feat: Vec<[f32; 3]> = blur(&wanted, w, h, sigma).iter().map(|c| c.map(|v| v.max(0.0).sqrt())).collect();
     // source centres: the whole patch (and the vote's reach) outside the hole
     let reach = PATCH + VOTE;
     let mut sum = vec![0u32; (w + 1) * (h + 1)];
@@ -70,111 +73,131 @@ pub fn fill(tgt: &[[f32; 3]], drawn: &[[f32; 3]], hole: &[bool], w: usize, h: us
     if sources.is_empty() {
         return None;
     }
-    let cost = |p: (i32, i32), q: (i32, i32), best: f32| -> f32 {
-        let mut c = 0.0;
-        let mut dy = -PATCH;
-        while dy <= PATCH {
-            let mut dx = -PATCH;
-            while dx <= PATCH {
-                let (px, py) = ((p.0 + dx).clamp(0, wi - 1), (p.1 + dy).clamp(0, hi - 1));
-                let a = feat[(py * wi + px) as usize];
-                let b = feat[((q.1 + dy) * wi + q.0 + dx) as usize];
-                c += (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2);
-                dx += STEP;
-            }
-            if c >= best {
-                return c;
-            }
-            dy += STEP;
-        }
-        c
-    };
-    // targets: the hole and the pixels whose votes reach into it
     let targets: Vec<usize> = (0..w * h).filter(|&i| hole[i]).collect();
     let mut rng = Rng(0x5EED_0F11);
-    let mut nnf = vec![(0i32, 0i32); w * h];
+    let mut nnf: Vec<(i32, i32)> = vec![(0, 0); w * h];
+    for &i in &targets {
+        nnf[i] = sources[rng.below(sources.len())];
+    }
     let mut best = vec![f32::INFINITY; w * h];
-    for &i in &targets {
-        let p = ((i % w) as i32, (i / w) as i32);
-        let q = sources[rng.below(sources.len())];
-        nnf[i] = q;
-        best[i] = cost(p, q, f32::INFINITY);
-    }
     let longest = wi.max(hi);
-    for pass in 0..PASSES {
-        let forward = pass % 2 == 0;
-        let d: i32 = if forward { -1 } else { 1 };
-        let order: Box<dyn Iterator<Item = &usize>> = if forward { Box::new(targets.iter()) } else { Box::new(targets.iter().rev()) };
-        for &i in order {
+    // the estimate of the hole: first the drawing, then the photo's patches arranged after it, again
+    // and again at a finer look (each round matches whole patches of the estimate, the hole's own
+    // pixels included, so neighbouring patches come to agree: Y. Wexler, E. Shechtman, M. Irani,
+    // *Space-Time Completion of Video*, PAMI 2007)
+    let mut est = wanted.clone();
+    // (blur, search passes, sample step, weight of the hole's own pixels in a match): coarse
+    // rounds on the drawing, then sharp ones that trust the hole's estimate less than the photo
+    // around it, so what the photo shows at the hole's edge grows inwards
+    let mut rounds = vec![(sigma, 5usize, 2i32, 1.0f32), (sigma * 0.5, 3, 2, 1.0)];
+    rounds.extend([(0.0, 3, 1, HOLE_TRUST); SHARP_ROUNDS]);
+    for (round, &(sg, passes, step, kw)) in rounds.iter().enumerate() {
+        let look = if sg >= 0.7 { blur(&est, w, h, sg) } else { est.clone() };
+        let feat: Vec<[f32; 3]> = look.iter().map(|c| c.map(|v| v.max(0.0).sqrt())).collect();
+        let cost = |p: (i32, i32), q: (i32, i32), best: f32| -> f32 {
+            let mut c = 0.0;
+            let mut dy = -PATCH;
+            while dy <= PATCH {
+                let mut dx = -PATCH;
+                while dx <= PATCH {
+                    let (px, py) = ((p.0 + dx).clamp(0, wi - 1), (p.1 + dy).clamp(0, hi - 1));
+                    let a = feat[(py * wi + px) as usize];
+                    let b = feat[((q.1 + dy) * wi + q.0 + dx) as usize];
+                    let k = if hole[(py * wi + px) as usize] { kw } else { 1.0 };
+                    c += k * ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2));
+                    dx += step;
+                }
+                if c >= best {
+                    return c;
+                }
+                dy += step;
+            }
+            c
+        };
+        for &i in &targets {
+            best[i] = cost(((i % w) as i32, (i / w) as i32), nnf[i], f32::INFINITY);
+        }
+        for pass in 0..passes {
+            let forward = pass % 2 == 0;
+            let d: i32 = if forward { -1 } else { 1 };
+            let order: Box<dyn Iterator<Item = &usize>> = if forward { Box::new(targets.iter()) } else { Box::new(targets.iter().rev()) };
+            for &i in order {
+                let p = ((i % w) as i32, (i / w) as i32);
+                // propagation: the neighbour's source, shifted along
+                for n in [(p.0 + d, p.1), (p.0, p.1 + d)] {
+                    if n.0 < 0 || n.1 < 0 || n.0 >= wi || n.1 >= hi {
+                        continue;
+                    }
+                    let ni = (n.1 * wi + n.0) as usize;
+                    if !hole[ni] {
+                        continue;
+                    }
+                    let q = (nnf[ni].0 - d * i32::from(n.0 != p.0), nnf[ni].1 - d * i32::from(n.1 != p.1));
+                    if valid(q.0, q.1) {
+                        let c = cost(p, q, best[i]);
+                        if c < best[i] {
+                            (nnf[i], best[i]) = (q, c);
+                        }
+                    }
+                }
+                // random search around the current source, the window halving
+                let mut radius = longest;
+                while radius >= 1 {
+                    let q = (
+                        nnf[i].0 + (rng.below(2 * radius as usize + 1) as i32 - radius),
+                        nnf[i].1 + (rng.below(2 * radius as usize + 1) as i32 - radius),
+                    );
+                    if valid(q.0, q.1) {
+                        let c = cost(p, q, best[i]);
+                        if c < best[i] {
+                            (nnf[i], best[i]) = (q, c);
+                        }
+                    }
+                    radius /= 2;
+                }
+            }
+        }
+        // vote: each hole pixel takes what its neighbours' patches put there, the closer matches
+        // weighing more; the last round takes its own patch's pixel (sharp where neighbours agree)
+        let last = round + 1 == rounds.len();
+        let vote = if last { 0 } else { VOTE };
+        let typical = {
+            let mut c: Vec<f32> = targets.iter().map(|&i| best[i]).filter(|c| c.is_finite()).collect();
+            c.sort_by(f32::total_cmp);
+            c.get(c.len() / 2).copied().unwrap_or(1.0).max(1e-6)
+        };
+        let mut next = est.clone();
+        for &i in &targets {
             let p = ((i % w) as i32, (i / w) as i32);
-            // propagation: the neighbour's source, shifted along
-            for n in [(p.0 + d, p.1), (p.0, p.1 + d)] {
-                if n.0 < 0 || n.1 < 0 || n.0 >= wi || n.1 >= hi {
-                    continue;
-                }
-                let ni = (n.1 * wi + n.0) as usize;
-                if !hole[ni] {
-                    continue;
-                }
-                let q = (nnf[ni].0 - d * i32::from(n.0 != p.0), nnf[ni].1 - d * i32::from(n.1 != p.1));
-                if valid(q.0, q.1) {
-                    let c = cost(p, q, best[i]);
-                    if c < best[i] {
-                        (nnf[i], best[i]) = (q, c);
+            let (mut acc, mut n) = ([0.0f32; 3], 0.0f32);
+            for dy in -vote..=vote {
+                for dx in -vote..=vote {
+                    let (nx, ny) = (p.0 + dx, p.1 + dy);
+                    if nx < 0 || ny < 0 || nx >= wi || ny >= hi || !hole[(ny * wi + nx) as usize] {
+                        continue;
                     }
-                }
-            }
-            // random search around the current source, the window halving
-            let mut radius = longest;
-            while radius >= 1 {
-                let q = (
-                    nnf[i].0 + (rng.below(2 * radius as usize + 1) as i32 - radius),
-                    nnf[i].1 + (rng.below(2 * radius as usize + 1) as i32 - radius),
-                );
-                if valid(q.0, q.1) {
-                    let c = cost(p, q, best[i]);
-                    if c < best[i] {
-                        (nnf[i], best[i]) = (q, c);
+                    let ni = (ny * wi + nx) as usize;
+                    let q = nnf[ni];
+                    let v = tgt[((q.1 - dy) * wi + q.0 - dx) as usize];
+                    let wt = (-best[ni] / typical).exp();
+                    for c in 0..3 {
+                        acc[c] += v[c] * wt;
                     }
+                    n += wt;
                 }
-                radius /= 2;
+            }
+            if n > 0.0 {
+                next[i] = acc.map(|v| v / n);
             }
         }
-    }
-    // vote: each hole pixel takes what its neighbours' patches put there, the closer matches weighing more
-    let mut out = tgt.to_vec();
-    let typical = {
-        let mut c: Vec<f32> = targets.iter().map(|&i| best[i]).filter(|c| c.is_finite()).collect();
-        c.sort_by(f32::total_cmp);
-        c.get(c.len() / 2).copied().unwrap_or(1.0).max(1e-6)
-    };
-    for &i in &targets {
-        let p = ((i % w) as i32, (i / w) as i32);
-        let (mut acc, mut n) = ([0.0f32; 3], 0.0f32);
-        for dy in -VOTE..=VOTE {
-            for dx in -VOTE..=VOTE {
-                let (nx, ny) = (p.0 + dx, p.1 + dy);
-                if nx < 0 || ny < 0 || nx >= wi || ny >= hi || !hole[(ny * wi + nx) as usize] {
-                    continue;
-                }
-                let ni = (ny * wi + nx) as usize;
-                let q = nnf[ni];
-                let v = tgt[((q.1 - dy) * wi + q.0 - dx) as usize];
-                let wt = (-best[ni] / typical).exp();
-                for c in 0..3 {
-                    acc[c] += v[c] * wt;
-                }
-                n += wt;
-            }
-        }
-        if n > 0.0 {
-            out[i] = acc.map(|v| v / n);
-        }
+        est = next;
     }
     // the coarse tones of the drawing, the texture of the patches
-    let (bw_, bo) = (blur(&wanted, w, h, 2.0 * sigma), blur(&out, w, h, 2.0 * sigma));
+    // (coarse: finer, the drawing's own blotches would come back)
+    let (bw_, bo) = (blur(&wanted, w, h, ANCHOR * sigma), blur(&est, w, h, ANCHOR * sigma));
+    let mut out = tgt.to_vec();
     for &i in &targets {
-        out[i] = std::array::from_fn(|c| (out[i][c] + bw_[i][c] - bo[i][c]).max(0.0));
+        out[i] = std::array::from_fn(|c| (est[i][c] + bw_[i][c] - bo[i][c]).max(0.0));
     }
     Some(out)
 }
@@ -222,5 +245,37 @@ mod tests {
         assert!(left / nl < 0.3 && right / nr > 0.5, "tones follow the drawing: {} {}", left / nl, right / nr);
         assert!(var / (16.0 * 26.0) > 0.01, "the grain is kept");
         assert!(out.iter().zip(&hole).all(|(v, h)| !h || v[0] < 0.9), "nothing of the object is left");
+    }
+    /// A hole in a fine texture whose drawing only has the texture's average: the hole continues
+    /// the texture as one surface (stripes that line up with the photo's), not a smear or a
+    /// collage of patches that disagree with their neighbours.
+    #[test]
+    fn the_hole_continues_a_texture_as_one_surface() {
+        let (w, h) = (96, 72);
+        let truth = |x: usize, y: usize| if (x + y) % 6 < 3 { 0.15 } else { 0.55 };
+        let mut tgt = vec![[0.0f32; 3]; w * h];
+        let mut hole = vec![false; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                hole[y * w + x] = (24..48).contains(&y) && (36..60).contains(&x);
+                tgt[y * w + x] = if hole[y * w + x] { [1.0, 0.0, 0.0] } else { [truth(x, y); 3] };
+            }
+        }
+        let drawn = vec![[0.35f32; 3]; w * h];
+        let Some(out) = fill(&tgt, &drawn, &hole, w, h, 2.0) else { panic!("the box has patches") };
+        // the error against the stripes, shifted by up to one period (the phase may slip)
+        let err = (0..6)
+            .map(|k| {
+                let (mut e, mut n) = (0.0f32, 0.0f32);
+                for y in 26..46 {
+                    for x in 38..58 {
+                        e += (out[y * w + x][0] - truth(x + k, y)).abs();
+                        n += 1.0;
+                    }
+                }
+                e / n
+            })
+            .fold(f32::MAX, f32::min);
+        assert!(err < 0.06, "the stripes run through the hole: {err}");
     }
 }
