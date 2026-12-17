@@ -26,6 +26,8 @@ pub enum Attr {
     Str(String),
     Ints(Vec<i64>),
     Floats(Vec<f32>),
+    /// A tensor (a `Constant` node's value).
+    Tensor(Weight),
     /// A kind we do not read (a tensor, a sub-graph…).
     Other,
 }
@@ -108,8 +110,9 @@ fn packed_varints(w: &mut Walker<Cursor<&[u8]>>, end: u64, out: &mut Vec<u64>) -
     Ok(())
 }
 
-fn attribute(w: &mut Walker<Cursor<&[u8]>>, end: u64) -> Result<(String, Attr)> {
+fn attribute(w: &mut Walker<Cursor<&[u8]>>, end: u64, budget: &mut usize) -> Result<(String, Attr)> {
     let (mut name, mut kind) = (String::new(), 0u64);
+    let mut t: Option<Weight> = None;
     let (mut i, mut f, mut s) = (0i64, 0f32, String::new());
     let (mut ints, mut floats): (Vec<u64>, Vec<f32>) = (Vec::new(), Vec::new());
     while let Some((n, f_)) = w.next(end)? {
@@ -149,6 +152,13 @@ fn attribute(w: &mut Walker<Cursor<&[u8]>>, end: u64) -> Result<(String, Attr)> 
                 }
                 ints.push(v);
             }
+            (5, Wire::Len { end: e, .. }) => {
+                if t.is_some() {
+                    return malformed("an attribute holds two tensors");
+                }
+                t = tensor(w, e, budget)?.1;
+                w.seek_to(e)?;
+            }
             (20, Wire::Varint(v)) => kind = v,
             (_, Wire::Len { end: e, .. }) => w.seek_to(e)?,
             _ => {}
@@ -161,12 +171,13 @@ fn attribute(w: &mut Walker<Cursor<&[u8]>>, end: u64) -> Result<(String, Attr)> 
         3 => Attr::Str(s),
         6 => Attr::Floats(floats),
         7 => Attr::Ints(ints),
+        4 => t.map_or(Attr::Other, Attr::Tensor),
         _ => Attr::Other,
     };
     Ok((name, value))
 }
 
-fn node(w: &mut Walker<Cursor<&[u8]>>, end: u64) -> Result<Node> {
+fn node(w: &mut Walker<Cursor<&[u8]>>, end: u64, budget: &mut usize) -> Result<Node> {
     let mut n = Node { op: String::new(), inputs: Vec::new(), outputs: Vec::new(), attrs: HashMap::new() };
     while let Some((num, f)) = w.next(end)? {
         match (num, f) {
@@ -183,7 +194,7 @@ fn node(w: &mut Walker<Cursor<&[u8]>>, end: u64) -> Result<Node> {
                 w.seek_to(e)?;
             }
             (5, Wire::Len { end: e, .. }) => {
-                let (k, v) = attribute(w, e)?;
+                let (k, v) = attribute(w, e, budget)?;
                 if k.is_empty() || n.attrs.insert(k, v).is_some() {
                     return malformed("an attribute name is empty or repeated");
                 }
@@ -311,9 +322,6 @@ fn tensor(w: &mut Walker<Cursor<&[u8]>>, end: u64, budget: &mut usize) -> Result
         }
         _ => return malformed("only float32 and int64 initializers are supported"),
     };
-    if name.is_empty() {
-        return malformed("a weight name is empty");
-    }
     Ok((name, data.map(|data| Weight { dims: shape, data })))
 }
 
@@ -388,7 +396,7 @@ pub fn load(bytes: &[u8]) -> Result<Graph> {
                             if nodes.len() >= MAX_NODES {
                                 return malformed("too many nodes");
                             }
-                            nodes.push(node(&mut w, e)?);
+                            nodes.push(node(&mut w, e, &mut budget)?);
                             w.seek_to(e)?;
                         }
                         (5, Wire::Len { end: e, .. }) => {
@@ -396,6 +404,9 @@ pub fn load(bytes: &[u8]) -> Result<Graph> {
                                 return malformed("too many weight tensors");
                             }
                             let (name, wt) = tensor(&mut w, e, &mut budget)?;
+                            if name.is_empty() {
+                                return malformed("a weight name is empty");
+                            }
                             if let Some(wt) = wt
                                 && weights.insert(name, wt).is_some()
                             {

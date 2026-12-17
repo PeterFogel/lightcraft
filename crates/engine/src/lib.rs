@@ -1250,7 +1250,8 @@ impl Session {
             crate::cmd::subject_bg::sync(&mut settings, now.as_deref(), |d| {
                 let map = crate::depth::known(self, id)?;
                 let sharp = crate::depth::cached_focus(self, id);
-                Some((crate::cmd::subject_bg::subject_shape(self, id, d, &map, None, sharp).0, map))
+                let matte = crate::depth::cached_matte(self, id);
+                Some(crate::cmd::subject_bg::subject_shape(self, id, d, &map, matte.as_ref(), None, sharp).0)
             });
         }
         // old masks (on the corrected frame) go onto the photo, from the frame they were drawn on:

@@ -30,12 +30,14 @@ pub(super) fn subject_bg(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Develop
         note(ui, "Needs the depth model, which this version of the app does not include");
         return;
     }
-    if !found && !lightcraft_engine::depth::installed(&app.session) {
-        note(ui, "Finds the subject by depth: needs the depth model (99 MB, Apache-2.0, runs on this computer)");
+    let ready = lightcraft_engine::depth::installed(&app.session) && lightcraft_engine::depth::matte_installed(&app.session);
+    let busy = lightcraft_engine::depth::download_status().get("running").and_then(serde_json::Value::as_bool).unwrap_or(false);
+    if !found && !ready {
+        note(ui, "Finds the people and the depth in the photo: needs two models (125 MB, Apache-2.0, run on this computer)");
         egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 0, bottom: 8 }).show(ui, |ui| {
-            if text_button(ui, "subjectBgDownload", "Download Depth Model", false).clicked() {
+            if text_button(ui, "subjectBgDownload", if busy { "Downloading…" } else { "Download Models" }, false).clicked() && !busy {
                 match app.run("depth.model.download", json!({})) {
-                    Ok(_) => app.toast(ui.ctx(), crate::i18n::tr("Downloading the depth model (99 MB)… The sliders work once it is done")),
+                    Ok(_) => app.toast(ui.ctx(), crate::i18n::tr("Downloading the subject and depth models… The sliders work once they are done")),
                     Err(e) => app.toast(ui.ctx(), e),
                 }
             }
@@ -43,7 +45,7 @@ pub(super) fn subject_bg(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Develop
         return;
     }
     if !found {
-        note(ui, "Moving a slider finds the subject where the camera focused");
+        note(ui, "Moving a slider finds the people in the photo (or, without people, what is in focus)");
     }
     for id in ["subjectBg.subject", "subjectBg.background", "subjectBg.separation"] {
         let Some(spec) = controls::find(id) else { continue };
@@ -51,12 +53,20 @@ pub(super) fn subject_bg(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Develop
         let out = slider(ui, spec, v, true, None);
         // the first move finds the subject (the depth map, once), then sets the value
         let first = !found && (out.drag_started || out.value.is_some()) && !out.reset;
-        if first
-            && app.ui.dragging_control.is_none()
-            && let Err(e) = app.run("subjectBg.find", json!({}))
-        {
-            app.toast(ui.ctx(), e);
-            continue;
+        if first && app.ui.dragging_control.is_none() {
+            match app.run("subjectBg.find", json!({})) {
+                Ok(r) => {
+                    // say so when no person was found: the subject then comes from the depth alone
+                    let from = r.pointer("/photos/0/from").and_then(serde_json::Value::as_str).unwrap_or("");
+                    if !matches!(from, "person" | "point") {
+                        app.toast(ui.ctx(), crate::i18n::tr("No person found: the subject is what is in focus, by depth"));
+                    }
+                }
+                Err(e) => {
+                    app.toast(ui.ctx(), e);
+                    continue;
+                }
+            }
         }
         apply_slider_out(app, spec, out, |app, v| app.run("develop.set", json!({"control": id, "value": v})));
     }
@@ -68,7 +78,7 @@ pub(super) fn subject_bg(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Develop
         ui.horizontal_wrapped(|ui| {
             let active = app.ui.tool == "subjectPick";
             let r = text_button(ui, "subjectPick", "Pick Subject", active)
-                .on_hover_text(crate::i18n::tr("Click the photo on the subject: everything at its distance becomes the subject"));
+                .on_hover_text(crate::i18n::tr("Click the photo on the subject: a person, or anything else (then everything at its distance)"));
             if r.clicked() {
                 let _ = app.run("tool.subjectPick", json!({"on": !active}));
             }

@@ -327,7 +327,7 @@ impl DepthModel {
 
 /// Bilinear resample of `w × h` RGB bytes to `nw × nh`, as floats 0..1 (area-averaged first when
 /// shrinking by 2× or more, so a large render does not alias).
-fn resample(rgb: &[u8], w: usize, h: usize, nw: usize, nh: usize) -> Vec<f32> {
+pub(crate) fn resample(rgb: &[u8], w: usize, h: usize, nw: usize, nh: usize) -> Vec<f32> {
     let mut src: Vec<f32> = rgb.iter().take(w * h * 3).map(|&b| f32::from(b) / 255.0).collect();
     let (mut w, mut h) = (w, h);
     while w >= nw * 2 && h >= nh * 2 {

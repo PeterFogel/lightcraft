@@ -698,7 +698,7 @@ impl ColorCast {
 /// Fork: Subject & Background, each −100..100: the subject lighter (above 0) or darker, the background
 /// likewise, and Separation, both at once in opposite directions (above 0 the subject lighter and the
 /// background darker). They render through two masks, [`SubjectBackground::SUBJECT_MASK`] and
-/// [`SubjectBackground::BACKGROUND_MASK`], that the engine creates from the photo's depth map and keeps in
+/// [`SubjectBackground::BACKGROUND_MASK`], that the engine creates from the people in the photo (or its depth map) and keeps in
 /// step with these values.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -710,9 +710,9 @@ pub struct SubjectBackground {
 
 impl SubjectBackground {
     /// The name of the mask that carries the subject's part.
-    pub const SUBJECT_MASK: &'static str = "Subject (Depth)";
+    pub const SUBJECT_MASK: &'static str = "Subject (Auto)";
     /// The name of the mask that carries the background's part (the subject's mask, inverted).
-    pub const BACKGROUND_MASK: &'static str = "Background (Depth)";
+    pub const BACKGROUND_MASK: &'static str = "Background (Auto)";
 
     /// Whether `m` is one of the two masks Subject & Background keeps.
     pub fn is_managed(m: &Mask) -> bool {

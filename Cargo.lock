@@ -4451,6 +4451,7 @@ version = "0.22.0"
 dependencies = [
  "candle-core",
  "candle-nn",
+ "lightcraft-faces",
  "lightcraft-fetch",
  "lightcraft-testkit",
  "log",

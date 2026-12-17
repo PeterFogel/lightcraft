@@ -43,6 +43,11 @@ Copyright The HuggingFace Team, licensed under the Apache License 2.0. Its weigh
 (depth-anything/Depth-Anything-V2-Small-hf, Apache License 2.0) are not part of LightCraft: a user
 downloads them on request, checked against a pinned SHA-256.
 
+crates/segment/src/matte.rs runs MODNet portrait matting (Ke et al., https://github.com/ZHKKKe/MODNet,
+licensed under the Apache License 2.0) by interpreting its ONNX graph; no MODNet code is copied. Its
+weights (the ONNX export Xenova/modnet, Apache License 2.0) are not part of LightCraft: a user
+downloads them on request, checked against a pinned SHA-256.
+
 crates/segment/src/lama.rs runs the big-LaMa inpainting generator, written after the FFC ResNet
 generator of LaMa (saicinpainting/training/modules/ffc.py, https://github.com/advimman/lama),
 Copyright Samsung AI Center Moscow and the LaMa authors, licensed under the Apache License 2.0. Its

@@ -33,6 +33,30 @@ pub fn model_dir(s: &Session) -> Option<PathBuf> {
         .or_else(|| s.segmenter.dir.as_ref().and_then(|d| d.parent()).map(|p| p.join(MODEL_ID)))
 }
 
+/// Fork: the matte model's folder name (who is in the photo: Subject & Background).
+pub const MATTE_ID: &str = "modnet";
+/// Fork: side of a stored matte grid (over the whole photo stretched to a square).
+pub const MATTE_SIDE: usize = 512;
+
+/// Fork: where the matte model is kept: `$LIGHTCRAFT_MATTE_DIR`, else beside the depth model.
+pub fn matte_dir(s: &Session) -> Option<PathBuf> {
+    std::env::var_os("LIGHTCRAFT_MATTE_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| s.segmenter.dir.as_ref().and_then(|d| d.parent()).map(|p| p.join(MATTE_ID)))
+}
+
+/// Fork: whether the matte model is downloaded.
+pub fn matte_installed(s: &Session) -> bool {
+    #[cfg(feature = "sam")]
+    return matte_dir(s).is_some_and(|d| lightcraft_segment::matte::is_model_dir(&d));
+    #[cfg(not(feature = "sam"))]
+    {
+        let _ = s;
+        false
+    }
+}
+
 /// Whether this build can compute depth at all (it needs the AI runtime of the `sam` feature).
 pub const AVAILABLE: bool = cfg!(feature = "sam");
 
@@ -89,19 +113,69 @@ mod model {
         static D: OnceLock<crate::segment::download::Downloader> = OnceLock::new();
         D.get_or_init(Default::default)
     }
+
+    use lightcraft_segment::matte::{Matte, MatteModel};
+
+    /// Fork: the matte model loaded last, as [`LOADED`].
+    static MATTE: Mutex<Option<(PathBuf, bool, Arc<MatteModel>)>> = Mutex::new(None);
+
+    fn load_matte(dir: &Path, cpu: bool) -> Result<Arc<MatteModel>, String> {
+        let mut loaded = MATTE.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((p, c, m)) = loaded.as_ref()
+            && p == dir
+            && (*c || !cpu)
+        {
+            return Ok(m.clone());
+        }
+        let m =
+            Arc::new(if cpu { MatteModel::load_on(dir, lightcraft_segment::Device::Cpu) } else { MatteModel::load(dir) }.map_err(|e| e.to_string())?);
+        *loaded = Some((dir.to_path_buf(), cpu || m.device().is_cpu(), m.clone()));
+        Ok(m)
+    }
+
+    /// Fork: the matte of `rgb` with the model in `dir`; on the GPU first, then on the CPU.
+    pub fn matte(dir: &Path, rgb: &[u8], w: usize, h: usize) -> Result<Matte, String> {
+        let m = load_matte(dir, false)?;
+        match m.infer(rgb, w, h) {
+            Ok(d) => Ok(d),
+            Err(e) if !m.device().is_cpu() => {
+                log::warn!("matte on the GPU failed ({e}); using the CPU");
+                load_matte(dir, true)?.infer(rgb, w, h).map_err(|e| e.to_string())
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    /// Fork: the one download of the matte model.
+    pub fn matte_downloader() -> &'static crate::segment::download::Downloader {
+        static D: OnceLock<crate::segment::download::Downloader> = OnceLock::new();
+        D.get_or_init(Default::default)
+    }
 }
 
 /// Start downloading the model (on a background thread, shown in the activity stack). False when it
 /// is already there or already downloading.
 pub fn start_download(s: &Session) -> Result<bool, String> {
     let dir = model_dir(s).ok_or("no folder is set for AI models")?;
-    if installed(s) {
+    if installed(s) && matte_installed(s) {
         return Ok(false);
     }
     #[cfg(feature = "sam")]
     {
+        // fork: the matte model (26 MB) comes with it, for Subject & Background
+        let mut started = false;
+        if !matte_installed(s)
+            && let Some(mdir) = matte_dir(s)
+        {
+            let mirrors = lightcraft_segment::matte::mirrors(std::env::var(lightcraft_segment::matte::MIRRORS_ENV).ok().as_deref());
+            started |=
+                model::matte_downloader().start(lightcraft_segment::matte::FILES, mirrors, mdir, Default::default(), &s.activity, "Subject model")?;
+        }
+        if installed(s) {
+            return Ok(started);
+        }
         let mirrors = lightcraft_segment::depth::mirrors(std::env::var(lightcraft_segment::depth::MIRRORS_ENV).ok().as_deref());
-        model::downloader().start(lightcraft_segment::depth::FILES, mirrors, dir, Default::default(), &s.activity, "Depth model")
+        Ok(model::downloader().start(lightcraft_segment::depth::FILES, mirrors, dir, Default::default(), &s.activity, "Depth model")? || started)
     }
     #[cfg(not(feature = "sam"))]
     {
@@ -113,7 +187,16 @@ pub fn start_download(s: &Session) -> Result<bool, String> {
 /// The model download's state (`running`, `done`, `total`, `error`, `finished`).
 pub fn download_status() -> serde_json::Value {
     #[cfg(feature = "sam")]
-    return serde_json::to_value(model::downloader().status()).unwrap_or_default();
+    {
+        let mut st = model::downloader().status();
+        let m = model::matte_downloader().status();
+        // fork: one status for both files (the depth model is the large one)
+        st.running |= m.running;
+        if st.error.is_none() {
+            st.error = m.error;
+        }
+        serde_json::to_value(st).unwrap_or_default()
+    }
     #[cfg(not(feature = "sam"))]
     serde_json::Value::Null
 }
@@ -149,6 +232,17 @@ struct Cached {
     /// ([`sharpest_depth`]), when it stands out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     focus: Option<f64>,
+    /// Who is in the photo ([`MATTE_SIDE`]² logits: high on people), when the matte model is installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    matte: Option<SegMask>,
+}
+
+/// Fork: what the models worked out for one photo.
+#[derive(Clone, Debug)]
+pub struct Computed {
+    pub map: SegMask,
+    pub focus: Option<f64>,
+    pub matte: Option<SegMask>,
 }
 
 /// The orientation photo `id` is shown in now.
@@ -168,14 +262,24 @@ pub fn cached(s: &Session, id: PhotoId) -> Option<SegMask> {
     (c.orientation == orientation(s, id) && g.side as usize == SIDE && !g.data.is_empty() && g.logits().is_some()).then_some(g)
 }
 
-/// Fork: the depth photo `id` is sharpest at, from the library's cache (worked out with its depth map).
-pub fn cached_focus(s: &Session, id: PhotoId) -> Option<f64> {
+/// The library's cache entry for photo `id`, when it was made on the photo turned as it is now.
+fn entry(s: &Session, id: PhotoId) -> Option<Cached> {
     let path = cache_path(s, id)?;
     if std::fs::metadata(&path).ok()?.len() > MAX_CACHE_FILE {
         return None;
     }
     let c: Cached = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    (c.orientation == orientation(s, id)).then_some(c.focus).flatten().filter(|f| f.is_finite())
+    (c.orientation == orientation(s, id)).then_some(c)
+}
+
+/// Fork: the depth photo `id` is sharpest at, from the library's cache (worked out with its depth map).
+pub fn cached_focus(s: &Session, id: PhotoId) -> Option<f64> {
+    entry(s, id)?.focus.filter(|f| f.is_finite())
+}
+
+/// Fork: photo `id`'s matte (who is in it) from the library's cache.
+pub fn cached_matte(s: &Session, id: PhotoId) -> Option<SegMask> {
+    entry(s, id)?.matte.filter(|g| g.side as usize == MATTE_SIDE && g.logits().is_some())
 }
 
 /// Whether the library's cache has a file for photo `id` (cheap: not read).
@@ -190,12 +294,15 @@ pub fn is_cached(s: &Session, id: PhotoId) -> bool {
 
 /// Keep photo `id`'s depth map in the library's cache (best effort: a library that is not on disk, or a
 /// write that fails, only means it is computed again next time).
-pub fn remember(s: &Session, id: PhotoId, map: &SegMask, focus: Option<f64>) {
+pub fn remember(s: &Session, id: PhotoId, c: &Computed) {
     let Some(path) = cache_path(s, id) else { return };
-    if cached(s, id).as_ref() == Some(map) && (focus.is_none() || cached_focus(s, id) == focus) {
+    let old = entry(s, id);
+    let focus = c.focus.or_else(|| old.as_ref().and_then(|o| o.focus).filter(|_| cached(s, id).as_ref() == Some(&c.map)));
+    let matte = c.matte.clone().or_else(|| old.as_ref().and_then(|o| o.matte.clone()));
+    if old.as_ref().is_some_and(|o| o.map == c.map && o.focus == focus && o.matte == matte) {
         return;
     }
-    let entry = Cached { orientation: orientation(s, id), map: map.clone(), focus };
+    let entry = Cached { orientation: orientation(s, id), map: c.map.clone(), focus, matte };
     let write = || -> std::io::Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -229,23 +336,30 @@ pub fn depth_map(s: &mut Session, id: PhotoId) -> Result<SegMask, EngineError> {
         return Ok(g);
     }
     if let Some(g) = stored(s, id) {
-        remember(s, id, &g, None);
+        remember(s, id, &Computed { map: g.clone(), focus: None, matte: None });
         return Ok(g);
     }
-    let (g, focus) = compute(s, id)?;
-    remember(s, id, &g, focus);
-    Ok(g)
+    let c = compute(s, id)?;
+    remember(s, id, &c);
+    Ok(c.map)
 }
 
 /// Photo `id`'s depth map computed with the model (2–3 s on a CPU).
-pub fn compute(s: &mut Session, id: PhotoId) -> Result<(SegMask, Option<f64>), EngineError> {
-    let (dir, job) = job(s, id)?;
-    run(&dir, job).map_err(EngineError::Other)
+pub fn compute(s: &mut Session, id: PhotoId) -> Result<Computed, EngineError> {
+    let job = job(s, id)?;
+    run(job).map_err(EngineError::Other)
+}
+
+/// Fork: what [`run`] needs: the models' folders and the render the models look at.
+pub(crate) struct Job {
+    dir: PathBuf,
+    matte: Option<PathBuf>,
+    render: crate::media::RenderJob,
 }
 
 /// The model's folder and the render of photo `id` the model looks at (made on the session's thread;
 /// [`run`] then works anywhere).
-pub(crate) fn job(s: &mut Session, id: PhotoId) -> Result<(PathBuf, crate::media::RenderJob), EngineError> {
+pub(crate) fn job(s: &mut Session, id: PhotoId) -> Result<Job, EngineError> {
     if !AVAILABLE {
         return Err(EngineError::Other("depth maps are not available in this build".into()));
     }
@@ -256,26 +370,42 @@ pub(crate) fn job(s: &mut Session, id: PhotoId) -> Result<(PathBuf, crate::media
     let (_, mut d) = s.segment_key(id).ok_or_else(|| EngineError::Other("no such photo".into()))?;
     // the photo as shot, not as already blurred: a blurred background reads as farther or flat
     d.lens_blur.enabled = false;
-    let job = s.preview_job(id, LOOK_EDGE, LOOK_EDGE, false, &d).ok_or_else(|| EngineError::Other("no such photo".into()))?;
-    Ok((dir, job))
+    let render = s.preview_job(id, LOOK_EDGE, LOOK_EDGE, false, &d).ok_or_else(|| EngineError::Other("no such photo".into()))?;
+    let matte = matte_dir(s).filter(|_| matte_installed(s));
+    Ok(Job { dir, matte, render })
 }
 
-/// Render `job` and work out its depth map with the model in `dir`.
-/// Render `job` and work out its depth map with the model in `dir`, and the depth the photo is sharpest at.
-pub(crate) fn run(dir: &std::path::Path, job: crate::media::RenderJob) -> Result<(SegMask, Option<f64>), String> {
-    let img = job.run().rendered?.image;
+/// Render `job` and work out its depth map, the depth the photo is sharpest at and (with the matte model)
+/// who is in it.
+pub(crate) fn run(job: Job) -> Result<Computed, String> {
+    let Job { dir, matte: matte_dir, render } = job;
+    let img = render.run().rendered?.image;
     let (w, h) = (img.width, img.height);
     let rgb: Vec<u8> = img.data.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
     #[cfg(feature = "sam")]
     {
-        let depth = model::infer(dir, &rgb, w, h)?;
+        let depth = model::infer(&dir, &rgb, w, h)?;
         let grid = to_grid(&depth.values, depth.width, depth.height, SIDE);
         let focus = sharpest_depth(&rgb, w, h, &grid, SIDE);
-        Ok((SegMask::from_depth(SIDE, &grid), focus))
+        let matte = match matte_dir {
+            Some(mdir) => match model::matte(&mdir, &rgb, w, h) {
+                Ok(m) => {
+                    let a = stretch(&m.values, m.width, m.height, MATTE_SIDE);
+                    let logits: Vec<f32> = a.iter().map(|v| v.clamp(1e-4, 1.0 - 1e-4)).map(|v| (v / (1.0 - v)).ln()).collect();
+                    Some(SegMask::from_logits(MATTE_SIDE, &logits))
+                }
+                Err(e) => {
+                    log::warn!("matte: {e}");
+                    None
+                }
+            },
+            None => None,
+        };
+        Ok(Computed { map: SegMask::from_depth(SIDE, &grid), focus, matte })
     }
     #[cfg(not(feature = "sam"))]
     {
-        let _ = (dir, rgb, w, h);
+        let _ = (dir, matte_dir, rgb, w, h);
         Err("depth maps are not available in this build".into())
     }
 }
@@ -327,6 +457,27 @@ pub fn sharpest_depth(rgb: &[u8], w: usize, h: usize, grid: &[f32], side: usize)
 
 /// Relative inverse depths (larger = nearer) → a `side × side` grid of 0 (nearest) … 1 (farthest),
 /// spread between the 2nd and 98th percentiles so a stray pixel does not flatten the rest.
+/// Fork: `values` (`w × h`) resampled bilinearly to a `side × side` grid (the photo stretched to a square).
+pub fn stretch(values: &[f32], w: usize, h: usize, side: usize) -> Vec<f32> {
+    if w == 0 || h == 0 || values.len() < w * h {
+        return vec![0.0; side * side];
+    }
+    let at = |x: usize, y: usize| values[y.min(h - 1) * w + x.min(w - 1)];
+    let mut out = Vec::with_capacity(side * side);
+    for gy in 0..side {
+        let fy = ((gy as f32 + 0.5) / side as f32 * h as f32 - 0.5).clamp(0.0, (h - 1) as f32);
+        let (y0, ty) = (fy.floor() as usize, fy.fract());
+        for gx in 0..side {
+            let fx = ((gx as f32 + 0.5) / side as f32 * w as f32 - 0.5).clamp(0.0, (w - 1) as f32);
+            let (x0, tx) = (fx.floor() as usize, fx.fract());
+            let top = at(x0, y0) * (1.0 - tx) + at(x0 + 1, y0) * tx;
+            let bot = at(x0, y0 + 1) * (1.0 - tx) + at(x0 + 1, y0 + 1) * tx;
+            out.push(top * (1.0 - ty) + bot * ty);
+        }
+    }
+    out
+}
+
 pub fn to_grid(values: &[f32], w: usize, h: usize, side: usize) -> Vec<f32> {
     if w == 0 || h == 0 || values.len() < w * h {
         return vec![0.5; side * side];

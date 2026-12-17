@@ -13,13 +13,11 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
     use std::collections::{HashSet, VecDeque};
-    use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{Receiver, Sender, channel};
 
     use lightcraft_catalog::PhotoId;
-    use lightcraft_develop::SegMask;
 
     use crate::Session;
     use crate::activity::{Cancel, TaskGuard};
@@ -28,12 +26,12 @@ mod imp {
     /// How often the photos in view are looked at again for ones without a map.
     const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
 
-    type Work = (PhotoId, PathBuf, crate::media::RenderJob);
+    type Work = (PhotoId, crate::depth::Job);
 
     /// The running scan.
     pub struct DepthScan {
         work: Sender<Work>,
-        done_rx: Receiver<(PhotoId, Result<(SegMask, Option<f64>), String>)>,
+        done_rx: Receiver<(PhotoId, Result<crate::depth::Computed, String>)>,
         cancel: Arc<AtomicBool>,
         /// Photos waiting, nearest first.
         queue: VecDeque<PhotoId>,
@@ -61,11 +59,11 @@ mod imp {
             std::thread::Builder::new()
                 .name("depth-scan".into())
                 .spawn(move || {
-                    while let Ok((id, dir, job)) = work_rx.recv() {
+                    while let Ok((id, job)) = work_rx.recv() {
                         if crate::prep::wait_for_foreground(&flag) {
                             break;
                         }
-                        let r = crate::depth::run(&dir, job);
+                        let r = crate::depth::run(job);
                         if done_tx.send((id, r)).is_err() {
                             break;
                         }
@@ -120,7 +118,7 @@ mod imp {
             }
             for (id, r) in results {
                 match r {
-                    Ok((map, focus)) => crate::depth::remember(self, id, &map, focus),
+                    Ok(c) => crate::depth::remember(self, id, &c),
                     Err(e) => log::info!("depth map of photo {}: {e}", id.0),
                 }
             }
@@ -145,7 +143,11 @@ mod imp {
                     let Some(scan) = self.depth_scan.as_ref() else { return };
                     wanted.into_iter().filter(|id| !scan.seen.contains(id) && !scan.queue.contains(id)).collect()
                 };
-                let (have, fresh): (Vec<PhotoId>, Vec<PhotoId>) = fresh.into_iter().partition(|id| crate::depth::has_cache_file(self, *id));
+                // (a map made before the matte model was installed is made again, with the matte)
+                let matte = crate::depth::matte_installed(self);
+                let (have, fresh): (Vec<PhotoId>, Vec<PhotoId>) = fresh
+                    .into_iter()
+                    .partition(|id| crate::depth::has_cache_file(self, *id) && (!matte || crate::depth::cached_matte(self, *id).is_some()));
                 if let Some(scan) = self.depth_scan.as_mut() {
                     scan.looked = Some(web_time::Instant::now());
                     scan.seen.extend(have);
@@ -164,11 +166,11 @@ mod imp {
                 let Some(scan) = self.depth_scan.as_mut() else { return };
                 scan.seen.insert(id);
                 match job {
-                    Ok((dir, job)) => {
+                    Ok(job) => {
                         if scan.row.is_none() {
                             scan.row = Some(activity.start("depth", "Depth maps", Cancel::Flag(scan.cancel.clone())));
                         }
-                        scan.in_flight = scan.work.send((id, dir, job)).is_ok();
+                        scan.in_flight = scan.work.send((id, job)).is_ok();
                     }
                     Err(e) => {
                         scan.done += 1;
