@@ -664,3 +664,32 @@ fn cast_faces_keeps_skin_protection_to_face_regions() {
     s.execute("develop.castFaces", &json!({"ids": [ids[0].0], "everywhere": true})).unwrap();
     assert!(s.develop_of(ids[0]).unwrap().cast_people.is_none());
 }
+
+/// A photo without people stays unedited (Match Edited Photos would take it for one set by hand), a crowd keeps its
+/// largest faces, and a selection where nothing could be done is an error.
+#[test]
+fn cast_faces_without_people_is_no_edit_and_a_crowd_keeps_the_largest() {
+    use crate::cmd::cast_faces::{face_searches, protect_faces};
+    use lightcraft_pipeline::cast::MAX_PEOPLE;
+    let d = lightcraft_develop::DevelopSettings::default();
+    assert!(protect_faces(&d, Vec::new()).is_unedited());
+    assert!(!protect_faces(&d, vec![[0.1, 0.1, 0.2, 0.2]]).is_unedited());
+    let mut s = demo();
+    let id = s.visible_cloned()[0];
+    assert!(s.execute("develop.castFaces", &json!({"ids": [id.0]})).is_err(), "no regions and no detector: an error, not a silent success");
+    let mut meta = s.catalog.photo(id).unwrap().meta.clone();
+    for i in 0..MAX_PEOPLE + 5 {
+        let side = 0.01 + 0.001 * i as f64;
+        meta.regions.push(lightcraft_meta::Region {
+            rect: lightcraft_geom::Rect { x0: 0.1, y0: 0.1, x1: 0.1 + side, y1: 0.1 + side },
+            kind: lightcraft_meta::RegionKind::Face,
+            name: None,
+            description: None,
+        });
+    }
+    s.catalog.apply(lightcraft_catalog::Op::SetMeta { id, meta: Box::new(meta) }).unwrap();
+    let search = face_searches(&mut s, &json!({"ids": [id.0]})).unwrap().remove(0);
+    let (faces, from) = search.find().unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((faces.len(), from), (MAX_PEOPLE, "regions"));
+    assert!(faces.iter().all(|f| f[2] - f[0] > 0.0145), "the smallest are the ones left out");
+}

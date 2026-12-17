@@ -12,7 +12,10 @@
 
 use lightcraft_color::perceptual::{oklab_from_2020, oklab_to_2020};
 use lightcraft_develop::{CastShift, ColorCast, DevelopSettings};
+use lightcraft_geom::Point;
 use lightcraft_raster::Rgba8;
+
+use crate::geometry::Frame;
 
 /// OkLab shift (`a` for tint, `b` for temperature) of a tonal range at ±100.
 pub const SHIFT_AT_100: f32 = 0.06;
@@ -33,13 +36,15 @@ pub const SKIN_NATURAL: f32 = 60.0;
 /// back at 100.
 pub const SKIN_PULL: f32 = 0.4;
 
-/// Faces skin protection keeps to; a group photo past this many protects the first ones.
-pub const MAX_PEOPLE: usize = 8;
+/// Faces skin protection keeps to; a group photo past this many protects the first ones (`develop.castFaces` stores
+/// the largest faces, no more than this).
+pub const MAX_PEOPLE: usize = 32;
 /// How far past a face's own ellipse protection fades out, in ellipse sizes.
 pub const PEOPLE_FADE: f32 = 1.8;
 
 /// Where skin protection reaches: an ellipse over each face, set a little low so it takes in the neck, as
-/// `(centre x, centre y, radius x, radius y)` in fractions of the upright, uncropped photo.
+/// `(centre x, centre y, radius x, radius y)` in fractions of the upright, uncropped photo, or of a frame's
+/// transformed image after [`People::on_frame`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct People {
     pub n: usize,
@@ -59,7 +64,28 @@ impl People {
         People { n, ellipses }
     }
 
-    /// How much of skin protection reaches the point `(x, y)` (fractions of the upright, uncropped photo), 0..1.
+    /// These faces where `frame` shows them (normalized coordinates of its transformed image, as
+    /// [`Frame::out_to_norm`] gives): turned with Rotate Left/Right and Flip, and moved by the lens corrections,
+    /// Upright and Transform. Each ellipse becomes the upright one around where its four ends went.
+    pub fn on_frame(mut self, frame: &Frame) -> People {
+        let f = frame.for_mask(true);
+        for e in &mut self.ellipses[..self.n] {
+            let [x, y, rx, ry] = e.map(f64::from);
+            let ends = [(x - rx, y), (x + rx, y), (x, y - ry), (x, y + ry)].map(|(x, y)| {
+                let (x, y) = frame.orient.map(x, y, 1.0, 1.0);
+                f.mask_to_norm(Point::new(x, y))
+            });
+            let span = |v: [f64; 4]| (v.into_iter().fold(f64::INFINITY, f64::min), v.into_iter().fold(f64::NEG_INFINITY, f64::max));
+            let ((x0, x1), (y0, y1)) = (span(ends.map(|p| p.x)), span(ends.map(|p| p.y)));
+            let on = [(x0 + x1) * 0.5, (y0 + y1) * 0.5, ((x1 - x0) * 0.5).max(1e-4), ((y1 - y0) * 0.5).max(1e-4)].map(|v| v as f32);
+            if on.iter().all(|v| v.is_finite()) {
+                *e = on;
+            }
+        }
+        self
+    }
+
+    /// How much of skin protection reaches the point `(x, y)` (in the ellipses' coordinates), 0..1.
     #[inline]
     pub fn weight(&self, x: f32, y: f32) -> f32 {
         self.ellipses[..self.n].iter().fold(0.0f32, |w, e| {
@@ -93,6 +119,11 @@ fn scale(v: f64) -> f32 {
 fn shift(s: &CastShift) -> [f32; 2] {
     let k = |v: f64| if v.is_finite() { (v / 100.0).clamp(-1.0, 1.0) as f32 * SHIFT_AT_100 } else { 0.0 };
     [k(s.tint), k(s.temp)]
+}
+
+/// Balance as the stage takes it, −1..1.
+pub(crate) fn balance(c: &ColorCast) -> f32 {
+    if c.balance.is_finite() { (c.balance / 100.0).clamp(-1.0, 1.0) as f32 } else { 0.0 }
 }
 
 #[inline]
@@ -154,7 +185,7 @@ impl CastOps {
             warm: scale(c.warm),
             cool: scale(c.cool),
             shift: [shift(&c.shadows), shift(&c.midtones), shift(&c.highlights)],
-            balance: if c.balance.is_finite() { (c.balance / 100.0).clamp(-1.0, 1.0) as f32 } else { 0.0 },
+            balance: balance(c),
             skin: if c.skin.is_finite() { (c.skin / 100.0).clamp(0.0, 1.0) as f32 } else { 0.0 },
             people: s.cast_people.as_deref().map(People::new),
         };
@@ -164,7 +195,12 @@ impl CastOps {
         (!idle).then_some(ops)
     }
 
-    /// How much of skin protection reaches the point `(x, y)` (fractions of the upright, uncropped photo).
+    /// The stage with its faces where `frame` shows them ([`People::on_frame`]).
+    pub fn on_frame(self, frame: &Frame) -> CastOps {
+        CastOps { people: self.people.map(|p| p.on_frame(frame)), ..self }
+    }
+
+    /// How much of skin protection reaches the point `(x, y)` (in the faces' coordinates).
     #[inline]
     pub fn reach(&self, x: f32, y: f32) -> f32 {
         match &self.people {
@@ -173,10 +209,10 @@ impl CastOps {
         }
     }
 
-    /// The stage where `reach` ([`Self::reach`]) of skin protection reaches.
+    /// The stage where `reach` ([`Self::reach`]) of skin protection reaches (the faces are in `reach` already).
     #[inline]
     pub fn at(&self, reach: f32) -> CastOps {
-        CastOps { skin: self.skin * reach.clamp(0.0, 1.0), ..*self }
+        CastOps { skin: self.skin * reach.clamp(0.0, 1.0), people: None, ..*self }
     }
 
     /// The stage on OkLab `lab`, with `pre` the OkLab colour before the profile (`lab` itself without one).
@@ -251,10 +287,21 @@ pub fn invert3(m: &[[f32; 3]; 3]) -> Option<[[f32; 3]; 3]> {
     Some(inv.map(|r| r.map(|v| (v / det) as f32)))
 }
 
-/// The cast Auto removes: the OkLab `(a, b)` of the near-neutral colours of each tonal range of a render in
-/// sRGB, and how much of the range they cover (0..1; little coverage says little about the cast). Bright,
-/// saturated colours say nothing about the light, so the measure weights colours by how close to grey they are.
-pub fn measure_cast(img: &Rgba8) -> [([f32; 2], f32); 3] {
+/// What [`measure_cast`] finds in one tonal range.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RangeCast {
+    /// The OkLab `(a, b)` of the range's near-neutral colours.
+    pub ab: [f32; 2],
+    /// How much of the range they cover, 0..1 (little coverage says little about the cast).
+    pub cover: f32,
+    /// How much of the photo they cover, 0..1.
+    pub share: f32,
+}
+
+/// The cast Auto removes: the near-neutral colours of each tonal range of a render in sRGB, the ranges split at
+/// `balance` (−1..1) as the stage splits them ([`zones_at`]). Bright, saturated colours say nothing about the light,
+/// so the measure weights colours by how close to grey they are.
+pub fn measure_cast(img: &Rgba8, balance: f32) -> [RangeCast; 3] {
     use lightcraft_color::transfer::srgb_to_linear;
     let m = lightcraft_color::SRGB.to_space(&lightcraft_color::REC2020);
     let lut: Vec<f32> = (0..256).map(|v| srgb_to_linear(v as f32 / 255.0)).collect();
@@ -268,7 +315,7 @@ pub fn measure_cast(img: &Rgba8) -> [([f32; 2], f32); 3] {
         }
         let c = lab[1].hypot(lab[2]);
         let grey = (1.0 - c / 0.09).max(0.0).powi(2);
-        let z = zones(lab[0]);
+        let z = zones_at(lab[0], balance);
         for k in 0..3 {
             let w = (z[k] * grey) as f64;
             acc[k][0] += w * lab[1] as f64;
@@ -279,7 +326,14 @@ pub fn measure_cast(img: &Rgba8) -> [([f32; 2], f32); 3] {
     }
     std::array::from_fn(|k| {
         let w = acc[k][2];
-        if w < 1e-6 { ([0.0, 0.0], 0.0) } else { ([(acc[k][0] / w) as f32, (acc[k][1] / w) as f32], (w / all[k].max(1e-6)) as f32) }
+        if w < 1e-6 {
+            return RangeCast::default();
+        }
+        RangeCast {
+            ab: [(acc[k][0] / w) as f32, (acc[k][1] / w) as f32],
+            cover: (w / all[k].max(1e-6)) as f32,
+            share: (w / img.data.len() as f64) as f32,
+        }
     })
 }
 
@@ -295,11 +349,13 @@ pub const BLUE_LIGHT: f32 = 0.5;
 /// [`measure_cast`] found. Only the part that looks like light counts: near-grey grass, skin or sky is a colour of
 /// the scene. A range whose cast runs against the photo's as a whole (blue shade beside sun) is left alone; ranges
 /// the photo barely has near-neutral colours in keep a weaker shift, and a range with none gets 0.
-pub fn auto_shifts(measured: &[([f32; 2], f32); 3], strength: f32) -> [CastShift; 3] {
+pub fn auto_shifts(measured: &[RangeCast; 3], strength: f32) -> [CastShift; 3] {
     let (sn, cs) = LIGHT_HUE.to_radians().sin_cos();
     // along the light's line (+ warm, − blue) and across it
-    let parts = measured.map(|([a, b], cover)| (a * cs + b * sn, b * cs - a * sn, cover));
-    let whole: f32 = parts.iter().map(|(along, _, cover)| along * cover).sum();
+    let parts = measured.map(|RangeCast { ab: [a, b], cover, .. }| (a * cs + b * sn, b * cs - a * sn, cover));
+    // the photo's own direction: each range counts by how much of the photo it is, so a small patch of blue
+    // shadow does not outvote a warm room
+    let whole: f32 = parts.iter().zip(measured).map(|((along, ..), m)| along * m.share).sum();
     parts.map(|(along, across, cover)| {
         let along = match along {
             x if x * whole <= 0.0 => 0.0,
@@ -328,7 +384,7 @@ pub fn auto_cast(src: &lightcraft_raster::Rgb32f, info: &crate::SourceInfo, s: &
     d.set_section_enabled("cast", true);
     [d.cast.shadows, d.cast.midtones, d.cast.highlights] = Default::default();
     let img = crate::render(src, info, &d, &crate::RenderRequest::fit(AUTO_EDGE, AUTO_EDGE)).image;
-    [d.cast.shadows, d.cast.midtones, d.cast.highlights] = auto_shifts(&measure_cast(&img), strength);
+    [d.cast.shadows, d.cast.midtones, d.cast.highlights] = auto_shifts(&measure_cast(&img, balance(&d.cast)), strength);
     Some(d)
 }
 
@@ -431,7 +487,7 @@ mod tests {
             let v = 30 + (i % 64) as u8 * 3;
             *p = [v.saturating_add(12), v.saturating_add(6), v.saturating_sub(14), 255];
         }
-        let m = measure_cast(&img);
+        let m = measure_cast(&img, 0.0);
         let shifts = auto_shifts(&m, 1.0);
         for s in &shifts {
             assert!(s.temp < -10.0, "a yellow cast asks for a bluer temperature: {s:?}");
@@ -485,11 +541,63 @@ mod tests {
         assert!((none.at(none.reach(0.45, 0.3)).apply(skin, skin)[2] - skin[2]).abs() > moved(face) * 3.0, "no faces, no protection");
     }
 
+    fn range(lab: [f32; 3], cover: f32, share: f32) -> RangeCast {
+        RangeCast { ab: [lab[1], lab[2]], cover, share }
+    }
+
+    /// A warm room with a few near-grey bluish shadows is still a warm room: the lamps' cast goes.
+    #[test]
+    fn a_small_blue_patch_does_not_outvote_the_photo() {
+        let (warm, blue) = (lch(0.6, 0.03, 65.0), lch(0.3, 0.02, 245.0));
+        let s = auto_shifts(&[range(blue, 0.9, 0.02), range(warm, 0.3, 0.15), range(warm, 0.2, 0.06)], 1.0);
+        assert!(s[1].temp < -30.0 && s[2].temp < -30.0, "the lamps' cast goes: {s:?}");
+        assert!(s[0].temp.abs() < 1.0, "the blue patch stays: {s:?}");
+    }
+
+    /// Auto measures each range where Balance puts it, as the stage then shifts it.
+    #[test]
+    fn auto_measures_the_ranges_balance_sets() {
+        let mut img = Rgba8::new(64, 1);
+        for (i, p) in img.data.iter_mut().enumerate() {
+            // neutral midtones, warm lights
+            *p = if i < 32 { [125, 125, 125, 255] } else { [225, 215, 195, 255] };
+        }
+        let highlights = |balance: f32| measure_cast(&img, balance)[2].ab[1];
+        assert!(highlights(1.0) < highlights(0.0) * 0.9, "the neutral midtones count as highlights now: {} vs {}", highlights(1.0), highlights(0.0));
+    }
+
+    /// Faces stay under their ellipses when the photo is turned, flipped or transformed: what a face's middle maps
+    /// to is reached, and where the face was is not.
+    #[test]
+    fn protection_follows_the_face_through_rotation_and_transform() {
+        use lightcraft_geom::Orientation;
+        let face = [0.1f32, 0.1, 0.2, 0.25];
+        let middle = Point::new(0.15, 0.175);
+        let case = |name: &str, edit: &dyn Fn(&mut DevelopSettings)| {
+            let mut s = DevelopSettings::default();
+            s.cast.skin = 100.0;
+            s.cast_people = Some(vec![face]);
+            edit(&mut s);
+            let frame = Frame::new(600, 400, &s, true);
+            let ops = CastOps::new(&s).expect("active").on_frame(&frame);
+            let (x, y) = s.orientation.map(middle.x, middle.y, 1.0, 1.0);
+            let on = frame.for_mask(true).mask_to_norm(Point::new(x, y));
+            assert!(ops.reach(on.x as f32, on.y as f32) > 0.9, "{name}: the face at {on:?} is protected");
+            let moved = (on.x - middle.x).hypot(on.y - middle.y);
+            assert!(moved > 0.2, "{name}: the edit moves the face ({moved})");
+            assert!(ops.reach(middle.x as f32, middle.y as f32) < 0.1, "{name}: where it was is not");
+        };
+        case("rotate right", &|s| s.orientation = Orientation::Rotate90);
+        case("rotate left", &|s| s.orientation = Orientation::Rotate270);
+        case("half turn", &|s| s.orientation = Orientation::Rotate180);
+        case("transform scale", &|s| s.geometry.scale = 50.0);
+    }
+
     #[test]
     fn auto_leaves_the_colours_of_the_scene() {
         let shifts = |h: f32, c: f32| {
             let x = lch(0.6, c, h);
-            auto_shifts(&[([x[1], x[2]], 0.5); 3], 1.0)
+            auto_shifts(&[range(x, 0.5, 0.2); 3], 1.0)
         };
         let size = |s: &CastShift| s.temp.hypot(s.tint);
         // a lamp's cast goes; the same amount of grass green or skin pink mostly stays
@@ -500,7 +608,7 @@ mod tests {
         }
         // blue highlights (sky) over a warm photo are not warmed, and don't hold the rest back
         let (warm, blue) = (lch(0.6, 0.03, 65.0), lch(0.6, 0.03, 245.0));
-        let s = auto_shifts(&[([warm[1], warm[2]], 0.5), ([warm[1], warm[2]], 0.5), ([blue[1], blue[2]], 0.3)], 1.0);
+        let s = auto_shifts(&[range(warm, 0.5, 0.2), range(warm, 0.5, 0.2), range(blue, 0.3, 0.1)], 1.0);
         assert!(size(&s[0]) > 45.0 && size(&s[2]) < 1.0, "{s:?}");
     }
 

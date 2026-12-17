@@ -412,7 +412,8 @@ fn lut_apply(c: vec3<f32>) -> vec3<f32> {
 
 // --- Color Cast (`lightcraft_pipeline::cast::CastOps::apply`, line by line)
 fn cast_deg(b: f32, a: f32) -> f32 {
-    return rem_euclid(degrees(atan2(b, a)), 360.0);
+    // (black and grey have no hue: atan2(0, 0) is NaN on some GPUs, 0 on the CPU)
+    return rem_euclid(degrees(select(atan2(b, a), 0.0, a == 0.0 && b == 0.0)), 360.0);
 }
 
 fn cast_hue_weight(h: f32, r: vec2<f32>) -> f32 {

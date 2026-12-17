@@ -8,7 +8,7 @@ mod activity;
 mod aidefringe;
 mod before;
 pub(crate) mod browse;
-mod cast_faces;
+pub mod cast_faces;
 mod color;
 pub use color::cast_auto_strength;
 pub(crate) mod convert;

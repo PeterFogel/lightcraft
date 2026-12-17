@@ -1331,7 +1331,8 @@ pub(crate) fn view_overlay(app: &LightcraftApp, d: &DevelopSettings) -> lightcra
     if edit && app.ui.hdr_visualize && d.hdr.enabled {
         return Overlay::HdrRange;
     }
-    if edit && shown && app.ui.cast_visualize && !crate::is_bw(d) {
+    // (with its section closed the checkbox that turns it off is out of sight)
+    if edit && shown && app.ui.cast_visualize && app.ui.section_open("cast") && !crate::is_bw(d) {
         return Overlay::CastAreas;
     }
     // Focus peaking, with the clipping warnings under it when both are on

@@ -126,12 +126,13 @@ impl DevelopSettings {
     }
 
     /// True if nothing differs from a fresh default (ignoring white balance "as shot" values, and
-    /// the rendering process: that is not an edit).
+    /// the rendering process: that is not an edit; nor is where Color Cast found the photo's faces).
     pub fn is_unedited(&self) -> bool {
         let mut a = self.clone();
         let d = DevelopSettings::default();
         a.wb = d.wb;
         a.process = d.process;
+        a.cast_people = None;
         a == d
     }
 
@@ -207,6 +208,8 @@ impl DevelopSettings {
             }
             Section::Color => self.wb.mode = WbMode::AsShot,
             Section::Optics => self.optics.ai_defringe_on = None,
+            // back to protecting every skin-coloured area
+            Section::Cast => self.cast_people = None,
             Section::Detail => {
                 self.enhance.denoise_on = None;
                 // not a slider: reset like them, to the general default (off)
@@ -492,6 +495,16 @@ mod tests {
         s.profile.camera_local_tone = true;
         s.reset_section(Section::Profile);
         assert!(!s.profile.camera_local_tone);
+    }
+
+    #[test]
+    fn resetting_color_cast_forgets_the_faces() {
+        let mut s = DevelopSettings::default();
+        s.cast.skin = 60.0;
+        s.cast_people = Some(Vec::new());
+        s.reset_section(Section::Cast);
+        assert_eq!(s.cast_people, None, "Protect Skin works by colour again");
+        assert!(s.is_unedited());
     }
 
     #[test]

@@ -1,7 +1,8 @@
-//! Auto Settings and Color Cast Auto decode a selection off the UI thread and commit it as one undo step.
+//! Auto Settings, Color Cast Auto and Protect Skin on Faces decode a selection off the UI thread and commit it as one undo step.
 use crate::LightcraftApp;
 use lightcraft_catalog::{Op, PhotoId};
 use lightcraft_develop::DevelopSettings;
+use lightcraft_engine::cmd::cast_faces::{FaceSearch, face_searches, protect_faces};
 use lightcraft_engine::media::{SourceLevel, SourceRef};
 use lightcraft_pipeline::SourceInfo;
 use serde_json::{Value, json};
@@ -15,6 +16,8 @@ enum Job {
     Tone,
     /// Color Cast Auto, with its strength (0..1).
     Cast(f32),
+    /// Color Cast's skin protection kept to the faces (`Work::Faces`).
+    Faces,
 }
 impl Job {
     /// The command, its task's label and its undo step's.
@@ -22,14 +25,19 @@ impl Job {
         match self {
             Job::Tone => ("develop.auto", LABEL, "Auto"),
             Job::Cast(_) => ("develop.castAuto", "Remove Color Cast", "Color Cast Auto"),
+            Job::Faces => ("develop.castFaces", "Protect Skin on Faces", "Protect Skin on Faces"),
         }
     }
 }
 struct Input {
     id: PhotoId,
     settings: Arc<DevelopSettings>,
-    source: SourceRef,
-    info: SourceInfo,
+    work: Work,
+}
+/// What a photo's new settings are made from.
+enum Work {
+    Pixels(SourceRef, SourceInfo),
+    Faces(FaceSearch),
 }
 struct Prepared {
     job: Job,
@@ -45,6 +53,8 @@ struct Completed {
     settings: Vec<(PhotoId, Arc<DevelopSettings>, DevelopSettings)>,
     /// Photos left out because they could not be read.
     skipped: usize,
+    /// Why the first of them was.
+    why: Option<String>,
 }
 
 fn prepare(app: &mut LightcraftApp, params: &Value, job: Job) -> Result<Prepared, String> {
@@ -55,7 +65,7 @@ fn prepare(app: &mut LightcraftApp, params: &Value, job: Job) -> Result<Prepared
         let settings = app.session.develop_of(id).ok_or_else(|| format!("{}: no develop settings", job.names().1))?;
         let info = app.session.source_info(id);
         let source = app.session.media.source_ref(&photo, SourceLevel::Thumb);
-        inputs.push(Input { id, settings, source, info });
+        inputs.push(Input { id, settings, work: Work::Pixels(source, info) });
     }
     Ok(Prepared { job, library: app.session.library_generation(), commits: app.session.commits(), inputs })
 }
@@ -70,7 +80,26 @@ impl Prepared {
                 return Err(format!("{} cancelled", self.job.names().1));
             }
             // a photo that can't be read (offline, no decoder) is left out, not the whole selection
-            let source = match input.source.load_source() {
+            let loaded = match input.work {
+                Work::Pixels(source, info) => source.load_source().map(|source| (source, info)),
+                Work::Faces(search) => {
+                    match search.find() {
+                        Ok((faces, _)) => {
+                            let develop = protect_faces(&input.settings, faces);
+                            settings.push((input.id, input.settings, develop));
+                        }
+                        Err(why) => {
+                            failed.get_or_insert_with(|| why.to_string());
+                            skipped += 1;
+                        }
+                    }
+                    if let Some(p) = progress {
+                        p.progress(i as u64 + 1, total);
+                    }
+                    continue;
+                }
+            };
+            let (source, info) = match loaded {
                 Ok(source) => source,
                 Err(error) => {
                     failed.get_or_insert(error);
@@ -78,7 +107,7 @@ impl Prepared {
                     continue;
                 }
             };
-            let info = source.info_or(input.info);
+            let info = source.info_or(info);
             let develop = match self.job {
                 Job::Tone => {
                     let auto = lightcraft_pipeline::auto::auto_tone(&source.image, &info, &input.settings);
@@ -101,6 +130,7 @@ impl Prepared {
                         continue;
                     }
                 },
+                Job::Faces => continue, // its work is `Work::Faces`
             };
             settings.push((input.id, input.settings, develop));
             if let Some(p) = progress {
@@ -110,13 +140,14 @@ impl Prepared {
         if progress.is_some_and(|p| p.is_cancelled()) {
             return Err(format!("{} cancelled", self.job.names().1));
         }
-        if let (true, Some(error)) = (settings.is_empty(), failed) {
-            return Err(error);
+        if let (true, Some(error)) = (settings.is_empty(), &failed) {
+            return Err(error.clone());
         }
-        Ok(Completed { job: self.job, library: self.library, commits: self.commits, settings, skipped })
+        Ok(Completed { job: self.job, library: self.library, commits: self.commits, settings, skipped, why: failed })
     }
 }
-fn apply(app: &mut LightcraftApp, completed: Completed) -> Result<usize, String> {
+/// Commits it, and says how many photos were left out and why.
+fn apply(app: &mut LightcraftApp, completed: Completed) -> Result<(usize, Option<String>), String> {
     let (command, label, step) = completed.job.names();
     // An undo or a live edit changes a photo's settings without a commit: compare the settings too.
     let moved = completed.settings.iter().any(|(id, before, _)| app.session.develop_of(*id).is_none_or(|now| now != *before));
@@ -124,6 +155,9 @@ fn apply(app: &mut LightcraftApp, completed: Completed) -> Result<usize, String>
         return Err(format!("{label} was not applied because the library changed; try again"));
     }
     let ops: Vec<Op> = completed.settings.into_iter().filter_map(|(id, _, d)| app.session.develop_op(id, d, step)).collect();
+    if ops.is_empty() && matches!(completed.job, Job::Cast(_)) {
+        return Err(format!("{}: nothing to change", crate::i18n::tr(label)));
+    }
     if !ops.is_empty() {
         // through the command wrapper, so sidecars and the durable save follow as for any edit
         app.session
@@ -133,7 +167,7 @@ fn apply(app: &mut LightcraftApp, completed: Completed) -> Result<usize, String>
             })
             .map_err(|e| e.to_string())?;
     }
-    Ok(completed.skipped)
+    Ok((completed.skipped, completed.why))
 }
 pub(crate) fn command(app: &mut LightcraftApp, params: &Value) -> Result<Value, String> {
     start(app, params, Job::Tone)
@@ -143,12 +177,29 @@ pub(crate) fn cast_command(app: &mut LightcraftApp, params: &Value) -> Result<Va
     let strength = lightcraft_engine::cmd::cast_auto_strength(params).map_err(|e| e.to_string())?;
     start(app, params, Job::Cast(strength))
 }
+/// `develop.castFaces` where a photo has to be decoded and looked at; `None` leaves the rest (face regions, going back
+/// to every skin colour, no detector) to the engine's command, which is instant.
+pub(crate) fn faces_command(app: &mut LightcraftApp, params: &Value) -> Option<Result<Value, String>> {
+    if params.get("everywhere").and_then(Value::as_bool).unwrap_or(false) {
+        return None;
+    }
+    let searches = face_searches(&mut app.session, params).ok()?;
+    if !searches.iter().any(FaceSearch::is_slow) {
+        return None;
+    }
+    let inputs = searches.into_iter().map(|s| Input { id: s.id, settings: s.settings.clone(), work: Work::Faces(s) }).collect();
+    let prepared = Prepared { job: Job::Faces, library: app.session.library_generation(), commits: app.session.commits(), inputs };
+    Some(launch(app, prepared))
+}
 fn start(app: &mut LightcraftApp, params: &Value, job: Job) -> Result<Value, String> {
-    let label = job.names().1;
+    let prepared = prepare(app, params, job)?;
+    launch(app, prepared)
+}
+fn launch(app: &mut LightcraftApp, prepared: Prepared) -> Result<Value, String> {
+    let label = prepared.job.names().1;
     if app.tasks.is_running(label) {
         return Err(format!("{label} is already running"));
     }
-    let prepared = prepare(app, params, job)?;
     let count = prepared.inputs.len();
     let cancel = Arc::new(AtomicBool::new(false));
     crate::tasks::spawn_tracked(
@@ -158,12 +209,26 @@ fn start(app: &mut LightcraftApp, params: &Value, job: Job) -> Result<Value, Str
         cancel,
         move |progress| prepared.run(Some(&progress)),
         move |app, ctx, result| match result.and_then(|done| apply(app, done)) {
-            Ok(0) => app.toast(ctx, crate::i18n::tr(label).to_owned()),
-            Ok(skipped) => app.toast(ctx, format!("{}: {skipped} photo(s) skipped", crate::i18n::tr(label))),
+            Ok((0, _)) => app.toast(ctx, crate::i18n::tr(label).to_owned()),
+            Ok((skipped, why)) => app.toast(ctx, skipped_text(label, skipped, why.as_deref())),
             Err(error) => app.toast(ctx, error),
         },
     )?;
     Ok(json!({"pending": true, "photos": count}))
+}
+
+/// "… : 3 photo(s) skipped (why the first was)".
+pub(crate) fn skipped_text(label: &str, skipped: usize, why: Option<&str>) -> String {
+    let why = why.map(|w| format!(" ({w})")).unwrap_or_default();
+    format!("{}: {skipped} photo(s) skipped{why}", crate::i18n::tr(label))
+}
+/// What `develop.castFaces` left out, from its reply, to show; `None` when it did every photo (or runs on).
+pub(crate) fn faces_left_out(reply: &Value) -> Option<String> {
+    let missing = reply["needDetector"].as_u64().unwrap_or(0) as usize;
+    let errors: Vec<&str> = reply["photos"].as_array().into_iter().flatten().filter_map(|p| p["error"].as_str()).collect();
+    let skipped = missing + errors.len();
+    let why = errors.first().copied().or((missing > 0).then_some(lightcraft_engine::cmd::cast_faces::NEEDS_DETECTOR));
+    (skipped > 0).then(|| skipped_text(Job::Faces.names().1, skipped, why))
 }
 
 #[cfg(test)]

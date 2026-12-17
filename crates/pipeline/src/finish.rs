@@ -273,7 +273,7 @@ impl FinishParams {
         FinishParams {
             peak,
             // (an output matrix without an inverse cannot be read back: no Color Cast rather than a wrong one)
-            cast: crate::cast::CastOps::new(s).filter(|_| from_out.is_some()),
+            cast: crate::cast::CastOps::new(s).filter(|_| from_out.is_some()).map(|c| c.on_frame(frame)),
             from_out: from_out.unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
             calib: if calibration { crate::colorops::calibration_matrix(&s.calibration) } else { None },
             shadow_tint: if calibration { (s.calibration.shadows_tint / 100.0) as f32 } else { 0.0 },

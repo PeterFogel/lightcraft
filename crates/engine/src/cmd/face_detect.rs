@@ -32,7 +32,7 @@ const MAX_MODEL_BYTES: u64 = 8 << 20;
 const EXISTING_IOU: f64 = 0.3;
 
 /// What to tell someone who has not downloaded the detector yet.
-const NOT_INSTALLED: &str = "finding faces needs the YuNet face detector (232 KB, MIT): download it in Settings > Faces";
+pub(crate) const NOT_INSTALLED: &str = "finding faces needs the YuNet face detector (232 KB, MIT): download it in Settings > Faces";
 
 /// Why [`detector`] has no detector to give.
 #[derive(Debug)]
@@ -239,8 +239,15 @@ pub(crate) fn is_detected(r: &Region) -> bool {
 /// The photo as the faces see it: upright, uncropped, default settings, as 8-bit RGB with its size, its long edge at
 /// most `edge`.
 pub(crate) fn render_rgb(s: &mut Session, id: lightcraft_catalog::PhotoId, edge: usize) -> std::result::Result<(Vec<u8>, usize, usize), String> {
-    let settings = DevelopSettings::default();
-    let job = s.preview_job(id, edge, edge, false, &settings).ok_or("no such photo")?;
+    rendered_rgb(look_job(s, id, edge).ok_or("no such photo")?)
+}
+
+/// The render of [`render_rgb`], to run on another thread ([`rendered_rgb`]).
+pub(crate) fn look_job(s: &mut Session, id: lightcraft_catalog::PhotoId, edge: usize) -> Option<crate::media::RenderJob> {
+    s.preview_job(id, edge, edge, false, &DevelopSettings::default())
+}
+
+pub(crate) fn rendered_rgb(job: crate::media::RenderJob) -> std::result::Result<(Vec<u8>, usize, usize), String> {
     let image = job.run().rendered?.image;
     let rgb: Vec<u8> = image.data.iter().flat_map(|px| [px[0], px[1], px[2]]).collect();
     Ok((rgb, image.width, image.height))

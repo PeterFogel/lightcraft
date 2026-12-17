@@ -245,6 +245,9 @@ pub fn run_ui_command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Re
     if id == "develop.castAuto" {
         return Some(crate::auto_settings::cast_command(app, p));
     }
+    if id == "develop.castFaces" {
+        return crate::auto_settings::faces_command(app, p);
+    }
     if id == "photo.reload" {
         // the files are read in the background (a raw's decode takes a second or more)
         return crate::reload::command(app, p);
@@ -913,6 +916,10 @@ fn ui_commands_5(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
         "view.visualizeCast" => {
             // {on?}; no params toggles. Shown while the Edit panel is open.
             app.ui.cast_visualize = p.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.cast_visualize);
+            // shown while its section is open (the checkbox is there)
+            if app.ui.cast_visualize && !app.ui.section_open("cast") {
+                app.ui.toggle_section("cast");
+            }
             Ok(json!({"on": app.ui.cast_visualize}))
         }
         "view.softProof" => view_soft_proof_command(app, id, p),

@@ -608,6 +608,14 @@ fn cases() -> Vec<(&'static str, Edit)> {
             s.cast_people = Some(vec![[0.3, 0.2, 0.5, 0.5], [0.6, 0.5, 0.7, 0.7]]);
             s.crop.geometry.angle = 3.0;
         }),
+        ("color cast on faces, turned and transformed", |s| {
+            s.cast.highlights = lightcraft_develop::CastShift { temp: 60.0, tint: 0.0 };
+            s.cast.warm = 40.0;
+            s.cast.skin = 100.0;
+            s.cast_people = Some(vec![[0.3, 0.2, 0.5, 0.5], [0.6, 0.5, 0.7, 0.7]]);
+            s.orientation = lightcraft_geom::Orientation::Rotate90;
+            s.geometry.vertical = 40.0;
+        }),
         ("spots + defringe", |s| {
             s.spots = vec![Spot { points: vec![Point::new(0.3, 0.3)], size: 0.03, source_offset: Some(Point::new(0.1, 0.0)), ..Default::default() }];
             s.optics.defringe_purple_amount = 5.0;

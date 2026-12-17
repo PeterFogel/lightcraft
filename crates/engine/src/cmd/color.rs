@@ -269,7 +269,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(
             "develop.castAuto",
             "Remove Color Cast",
-            ["Photo"],
+            ["Photo", "Color Cast"],
             None,
             "{ids?, strength?: 0..1 (default 0.85)} — on every selected photo, measures the cast the light leaves on the shadows, midtones and highlights and sets Color Cast's Temp and Tint of each to take it back (each photo from its own measure, one undo step); returns the first photo's values, `photos` changed, `skippedBlackAndWhite` and `unreadable`",
             has_selection,
