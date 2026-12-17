@@ -36,7 +36,7 @@ struct Input {
 }
 /// What a photo's new settings are made from.
 enum Work {
-    Pixels(SourceRef, SourceInfo),
+    Pixels(SourceRef, Box<SourceInfo>),
     Faces(FaceSearch),
 }
 struct Prepared {
@@ -65,7 +65,7 @@ fn prepare(app: &mut LightcraftApp, params: &Value, job: Job) -> Result<Prepared
         let settings = app.session.develop_of(id).ok_or_else(|| format!("{}: no develop settings", job.names().1))?;
         let info = app.session.source_info(id);
         let source = app.session.media.source_ref(&photo, SourceLevel::Thumb);
-        inputs.push(Input { id, settings, work: Work::Pixels(source, info) });
+        inputs.push(Input { id, settings, work: Work::Pixels(source, Box::new(info)) });
     }
     Ok(Prepared { job, library: app.session.library_generation(), commits: app.session.commits(), inputs })
 }
@@ -81,7 +81,7 @@ impl Prepared {
             }
             // a photo that can't be read (offline, no decoder) is left out, not the whole selection
             let loaded = match input.work {
-                Work::Pixels(source, info) => source.load_source().map(|source| (source, info)),
+                Work::Pixels(source, info) => source.load_source().map(|source| (source, *info)),
                 Work::Faces(search) => {
                     match search.find() {
                         Ok((faces, _)) => {
