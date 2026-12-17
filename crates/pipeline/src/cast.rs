@@ -47,13 +47,20 @@ pub struct People {
 }
 
 impl People {
-    /// From face rects `[x0, y0, x1, y1]` (fractions of the upright, uncropped photo).
-    pub fn new(faces: &[[f32; 4]]) -> People {
+    /// From face rects `[x0, y0, x1, y1]` (fractions of the upright, uncropped photo as the camera saw it), on a
+    /// photo the user turned or flipped by `orientation`. Past [`MAX_PEOPLE`] the largest faces are kept.
+    pub fn new(faces: &[[f32; 4]], orientation: lightcraft_geom::Orientation) -> People {
+        let mut ok: Vec<&[f32; 4]> = faces.iter().filter(|f| f.iter().all(|v| v.is_finite()) && f[2] > f[0] && f[3] > f[1]).collect();
+        ok.sort_by(|a, b| ((b[2] - b[0]) * (b[3] - b[1])).total_cmp(&((a[2] - a[0]) * (a[3] - a[1]))));
         let mut ellipses = [[0.0; 4]; MAX_PEOPLE];
         let mut n = 0;
-        for f in faces.iter().filter(|f| f.iter().all(|v| v.is_finite()) && f[2] > f[0] && f[3] > f[1]).take(MAX_PEOPLE) {
+        for f in ok.into_iter().take(MAX_PEOPLE) {
             let (w, h) = (f[2] - f[0], f[3] - f[1]);
-            ellipses[n] = [(f[0] + f[2]) * 0.5, f[1] + 0.6 * h, 0.75 * w, 0.85 * h];
+            // set a little low, towards the neck, in the camera's frame; then turned with the photo
+            let (cx, cy, rx, ry) = ((f[0] + f[2]) * 0.5, f[1] + 0.6 * h, 0.75 * w, 0.85 * h);
+            let r = lightcraft_geom::Rect { x0: f64::from(cx - rx), y0: f64::from(cy - ry), x1: f64::from(cx + rx), y1: f64::from(cy + ry) };
+            let o = orientation.map_norm_rect(r);
+            ellipses[n] = [((o.x0 + o.x1) * 0.5) as f32, ((o.y0 + o.y1) * 0.5) as f32, ((o.x1 - o.x0) * 0.5) as f32, ((o.y1 - o.y0) * 0.5) as f32];
             n += 1;
         }
         People { n, ellipses }
@@ -156,7 +163,7 @@ impl CastOps {
             shift: [shift(&c.shadows), shift(&c.midtones), shift(&c.highlights)],
             balance: if c.balance.is_finite() { (c.balance / 100.0).clamp(-1.0, 1.0) as f32 } else { 0.0 },
             skin: if c.skin.is_finite() { (c.skin / 100.0).clamp(0.0, 1.0) as f32 } else { 0.0 },
-            people: s.cast_people.as_deref().map(People::new),
+            people: s.cast_people.as_deref().map(|f| People::new(f, s.orientation)),
         };
         // faces were looked for and there are none: nothing to protect
         let ops = if ops.people.is_some_and(|p| p.n == 0) { CastOps { skin: 0.0, people: None, ..ops } } else { ops };
@@ -300,12 +307,12 @@ pub fn auto_shifts(measured: &[([f32; 2], f32); 3], strength: f32) -> [CastShift
     // along the light's line (+ warm, − blue) and across it
     let parts = measured.map(|([a, b], cover)| (a * cs + b * sn, b * cs - a * sn, cover));
     let whole: f32 = parts.iter().map(|(along, _, cover)| along * cover).sum();
+    let total: f32 = parts.iter().map(|(along, _, cover)| along.abs() * cover).sum();
+    // how clearly the photo as a whole leans one way (0: undecided, 1: every range agrees)
+    let lean = if total > 1e-6 { smooth(0.0, 0.5, whole.abs() / total) } else { 0.0 };
     parts.map(|(along, across, cover)| {
-        let along = match along {
-            x if x * whole <= 0.0 => 0.0,
-            x if x < 0.0 => x * BLUE_LIGHT,
-            x => x,
-        };
+        let along = if along * whole < 0.0 { along * (1.0 - lean) } else { along };
+        let along = if along < 0.0 { along * BLUE_LIGHT } else { along };
         let across = across * OFF_LIGHT;
         let (a, b) = (along * cs - across * sn, along * sn + across * cs);
         // trust a range fully once a fifth of it is near grey
@@ -502,6 +509,37 @@ mod tests {
         let (warm, blue) = (lch(0.6, 0.03, 65.0), lch(0.6, 0.03, 245.0));
         let s = auto_shifts(&[([warm[1], warm[2]], 0.5), ([warm[1], warm[2]], 0.5), ([blue[1], blue[2]], 0.3)], 1.0);
         assert!(size(&s[0]) > 45.0 && size(&s[2]) < 1.0, "{s:?}");
+    }
+
+    /// A face found on the photo as the camera saw it stays protected after the photo is turned.
+    #[test]
+    fn faces_turn_with_the_photo() {
+        use lightcraft_geom::Orientation as O;
+        let face = [[0.1, 0.1, 0.2, 0.25]];
+        let at = |o: O, x: f32, y: f32| People::new(&face, o).weight(x, y);
+        assert!(at(O::Normal, 0.15, 0.2) > 0.9);
+        // turned right: the top-left corner goes to the top-right
+        assert!(at(O::Rotate90, 0.8, 0.15) > 0.9 && at(O::Rotate90, 0.15, 0.2) < 0.1);
+        assert!(at(O::Rotate180, 0.85, 0.8) > 0.9 && at(O::Rotate180, 0.15, 0.2) < 0.1);
+    }
+
+    /// Past the limit the largest faces are the ones protected.
+    #[test]
+    fn many_faces_keep_the_largest() {
+        let mut faces: Vec<[f32; 4]> = (0..MAX_PEOPLE).map(|i| [i as f32 * 0.1, 0.0, i as f32 * 0.1 + 0.02, 0.02]).collect();
+        faces.push([0.4, 0.6, 0.6, 0.9]);
+        let p = People::new(&faces, lightcraft_geom::Orientation::Normal);
+        assert!(p.weight(0.5, 0.78) > 0.9, "the big face is kept");
+    }
+
+    /// A strong cast in one range is not thrown away because a weak opposite one tips the photo's balance.
+    #[test]
+    fn auto_does_not_flip_on_a_near_tie() {
+        let lamp = lch(0.6, 0.03, 65.0);
+        let sky = lch(0.6, 0.008, 245.0);
+        let alone = auto_shifts(&[([lamp[1], lamp[2]], 0.1), ([0.0, 0.0], 0.0), ([0.0, 0.0], 0.0)], 1.0);
+        let s = auto_shifts(&[([lamp[1], lamp[2]], 0.1), ([0.0, 0.0], 0.0), ([sky[1], sky[2]], 0.5)], 1.0);
+        assert!(s[0].temp < alone[0].temp * 0.6, "the lamp-lit shadows still cool: {s:?} vs {alone:?}");
     }
 
     #[test]

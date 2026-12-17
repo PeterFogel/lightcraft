@@ -70,12 +70,16 @@ fn cast_faces(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             match faces_of(s, id, &mut det) {
                 Ok((faces, from)) => {
-                    photos.push(json!({"id": id.0, "faces": faces.len(), "from": from}));
-                    d.cast_people = Some(faces);
-                    if d.cast.skin <= 0.0 {
-                        d.cast.skin = DEFAULT_SKIN;
+                    let protected = faces.len().min(lightcraft_pipeline::cast::MAX_PEOPLE);
+                    photos.push(json!({"id": id.0, "faces": faces.len(), "protected": protected, "from": from}));
+                    // asking for it on the faces means wanting it, where there are faces to protect
+                    if !faces.is_empty() {
+                        if d.cast.skin <= 0.0 {
+                            d.cast.skin = DEFAULT_SKIN;
+                        }
+                        d.set_section_enabled("cast", true);
                     }
-                    d.set_section_enabled("cast", true);
+                    d.cast_people = Some(faces);
                 }
                 Err(e) => {
                     if e == "not-installed" {
@@ -94,6 +98,12 @@ fn cast_faces(s: &mut Session, p: &Value) -> Result<Value> {
     if ops.is_empty() && missing > 0 {
         return Err(NoDetector::NotInstalled.into_error(C));
     }
+    // nothing changed because every photo failed: say why rather than seem to do nothing
+    if ops.is_empty()
+        && let Some(e) = photos.iter().find_map(|p| p["error"].as_str())
+    {
+        return Err(bad(C, e.to_string()));
+    }
     let changed = ops.len();
     if changed > 0 {
         s.commit(LABEL, Op::Batch { ops })?;
@@ -107,7 +117,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Protect Skin on Faces",
         ["Photo"],
         None,
-        "{ids?, everywhere?: bool (false)} — keep Color Cast's skin protection to the people in each photo (the selection, else the active photo): their face regions, or the faces the YuNet detector finds in a photo without any (`faces.models.download {id: \"yunet-2023mar\"}`); a photo with no faces then gets no protection. Turns protection on (60) where it was off. `everywhere: true` goes back to protecting every skin-coloured area. One undo step → {changed, photos: [{id, faces, from: regions|detector} | {id, error}], needDetector: photos left out because the detector isn't installed}",
+        "{ids?, everywhere?: bool (false)} — keep Color Cast's skin protection to the people in each photo (the selection, else the active photo): their face regions, or the faces the YuNet detector finds in a photo without any (`faces.models.download {id: \"yunet-2023mar\"}`); a photo with no faces then gets no protection. Turns protection on (60) where it was off. `everywhere: true` goes back to protecting every skin-coloured area. One undo step → {changed, photos: [{id, faces, protected: the faces protection keeps to (the largest, at most 8), from: regions|detector} | {id, error}], needDetector: photos left out because the detector isn't installed}",
         has_selection,
         cast_faces
     )]

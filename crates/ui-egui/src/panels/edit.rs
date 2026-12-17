@@ -454,7 +454,8 @@ fn cast_faces_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSetting
     let state = match d.cast_people.as_ref().map(Vec::len) {
         None => crate::i18n::tr("All skin colors").to_string(),
         Some(0) => crate::i18n::tr("No faces: off").to_string(),
-        Some(n) => crate::i18n::tr_format!("On {n} faces", n = n),
+        Some(1) => crate::i18n::tr("On 1 face").to_string(),
+        Some(n) => crate::i18n::tr_format!("On {n} faces", n = n.min(lightcraft_pipeline::cast::MAX_PEOPLE)),
     };
     ui.horizontal(|ui| {
         ui.add_space(24.0);

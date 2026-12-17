@@ -217,6 +217,8 @@ impl DevelopSettings {
             Section::Profile => {
                 self.profile = Profile::default();
             }
+            // which faces skin protection keeps to is part of the section, though not a slider
+            Section::Cast => self.cast_people = None,
             _ => {}
         }
     }

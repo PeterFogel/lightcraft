@@ -334,11 +334,17 @@ impl LightcraftApp {
                 log::warn!("{id}: {e}");
                 self.ui.status = e.message.clone();
                 // no detector yet: offer it (its terms first) instead of only saying so
-                if id == "faces.detect" && e.kind == ErrorKind::ModelMissing(AiModel::FaceDetector) {
+                if (id == "faces.detect" || id == "develop.castFaces") && e.kind == ErrorKind::ModelMissing(AiModel::FaceDetector) {
                     panels::faces::offer_detector(self);
                 }
             }
             Ok(v) if id == "faces.detect" => self.ui.status = detect_summary(v),
+            Ok(v) if id == "develop.castFaces" => {
+                if let Some(text) = cast_faces_summary(v) {
+                    let now = self.tick_now();
+                    self.ui.toast = Some((text, now + TOAST_SECONDS, None));
+                }
+            }
             Ok(v) if id == "faces.renamePerson" => {
                 let to = v["to"].as_str().unwrap_or("").to_string();
                 let from = params.get("from").and_then(Value::as_str).unwrap_or("");
@@ -776,6 +782,19 @@ impl LightcraftApp {
 }
 
 /// "Found 3 faces in 2 photos" for a `faces.detect` result.
+/// What to tell after Protect Skin on Faces left some photos out (`None` when every photo was done).
+pub(crate) fn cast_faces_summary(v: &Value) -> Option<String> {
+    let photos = v["photos"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let failed = photos.iter().filter(|p| p["error"].is_string()).count();
+    let need = v["needDetector"].as_u64().unwrap_or(0);
+    let capped = photos.iter().any(|p| p["protected"].as_u64() < p["faces"].as_u64());
+    match (failed as u64 + need, capped) {
+        (0, false) => None,
+        (0, true) => Some(i18n::tr("Skin is protected on the 8 largest faces only").into()),
+        (n, _) => Some(i18n::tr_format!("{n} photos were left out: their faces could not be looked for", n = n)),
+    }
+}
+
 pub(crate) fn detect_summary(v: &Value) -> String {
     let photos = v["photos"].as_array().map(Vec::as_slice).unwrap_or_default();
     let counts: Vec<usize> = photos.iter().map(|p| p["faces"].as_array().map_or(0, Vec::len)).collect();

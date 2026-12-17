@@ -627,7 +627,8 @@ pub struct ColorCast {
     pub midtones: CastShift,
     pub highlights: CastShift,
     /// Where the shadows end and the highlights begin, −100..100: above 0 more of the photo counts as highlights,
-    /// below 0 more as shadows.
+    /// below 0 more as shadows. Not written at 0, so Color Cast settings from before it keep their JSON and hash.
+    #[serde(skip_serializing_if = "is_zero")]
     pub balance: f64,
     pub skin: f64,
 }

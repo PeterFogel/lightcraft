@@ -159,7 +159,9 @@ fn start(app: &mut LightcraftApp, params: &Value, job: Job) -> Result<Value, Str
         move |progress| prepared.run(Some(&progress)),
         move |app, ctx, result| match result.and_then(|done| apply(app, done)) {
             Ok(0) => app.toast(ctx, crate::i18n::tr(label).to_owned()),
-            Ok(skipped) => app.toast(ctx, format!("{}: {skipped} photo(s) skipped", crate::i18n::tr(label))),
+            Ok(skipped) => {
+                app.toast(ctx, crate::i18n::tr_format!("{label}: {n} photos could not be read", label = crate::i18n::tr(label), n = skipped))
+            }
             Err(error) => app.toast(ctx, error),
         },
     )?;

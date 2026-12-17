@@ -607,6 +607,7 @@ fn cases() -> Vec<(&'static str, Edit)> {
             s.cast.skin = 100.0;
             s.cast_people = Some(vec![[0.3, 0.2, 0.5, 0.5], [0.6, 0.5, 0.7, 0.7]]);
             s.crop.geometry.angle = 3.0;
+            s.orientation = lightcraft_geom::Orientation::Rotate90;
         }),
         ("spots + defringe", |s| {
             s.spots = vec![Spot { points: vec![Point::new(0.3, 0.3)], size: 0.03, source_offset: Some(Point::new(0.1, 0.0)), ..Default::default() }];
