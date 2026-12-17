@@ -607,6 +607,7 @@ fn cases() -> Vec<(&'static str, Edit)> {
             s.cast.skin = 100.0;
             s.cast_people = Some(vec![[0.3, 0.2, 0.5, 0.5], [0.6, 0.5, 0.7, 0.7]]);
             s.crop.geometry.angle = 3.0;
+            s.orientation = lightcraft_geom::Orientation::Rotate90;
         }),
         ("color cast on faces, turned and transformed", |s| {
             s.cast.highlights = lightcraft_develop::CastShift { temp: 60.0, tint: 0.0 };

@@ -296,6 +296,25 @@ fn match_edited(s: &mut Session, p: &Value) -> Result<Value> {
             controls::set(&mut d, "light.exposure", (sum / weights).clamp(-5.0, 5.0));
         }
         let cast_fitted = fit_cast(s, (nearest, &t), *id, &mut d, &mut cast_cache);
+        // skin protection kept to faces: this photo's own faces, where it has face regions (the faces themselves
+        // never travel); without any it protects by colour
+        if t.cast_people.is_some() && d.cast_people.is_none() {
+            let faces: Vec<[f32; 4]> = s
+                .catalog
+                .photo(*id)
+                .map(|p| {
+                    p.meta
+                        .regions
+                        .iter()
+                        .filter(|r| r.kind == lightcraft_meta::RegionKind::Face)
+                        .map(|r| [r.rect.x0 as f32, r.rect.y0 as f32, r.rect.x1 as f32, r.rect.y1 as f32])
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !faces.is_empty() {
+                d.cast_people = Some(faces);
+            }
+        }
         matched.push(json!({"id": id.0, "from": nearest.0, "exposure": d.light.exposure, "castFitted": cast_fitted}));
         ops.extend(s.develop_op(*id, d, LABEL));
     }

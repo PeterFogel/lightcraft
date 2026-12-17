@@ -208,8 +208,6 @@ impl DevelopSettings {
             }
             Section::Color => self.wb.mode = WbMode::AsShot,
             Section::Optics => self.optics.ai_defringe_on = None,
-            // back to protecting every skin-coloured area
-            Section::Cast => self.cast_people = None,
             Section::Detail => {
                 self.enhance.denoise_on = None;
                 // not a slider: reset like them, to the general default (off)
@@ -220,6 +218,8 @@ impl DevelopSettings {
             Section::Profile => {
                 self.profile = Profile::default();
             }
+            // which faces skin protection keeps to is part of the section, though not a slider
+            Section::Cast => self.cast_people = None,
             _ => {}
         }
     }

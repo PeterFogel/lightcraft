@@ -491,7 +491,7 @@ fn cast_areas(img: &mut Rgba8, plan: &Plan<'_>) {
     let c = &plan.settings.cast;
     let balance = crate::cast::balance(c);
     let skin = if c.skin.is_finite() && plan.settings.section_enabled("cast") { (c.skin / 100.0).clamp(0.0, 1.0) as f32 } else { 0.0 };
-    let people = plan.settings.cast_people.as_deref().map(|p| People::new(p).on_frame(&plan.frame));
+    let people = plan.settings.cast_people.as_deref().map(|f| People::new(f, plan.settings.orientation).on_frame(&plan.frame));
     let to_norm = plan.frame.out_to_norm(img.width, img.height);
     let m = SRGB.to_space(&REC2020);
     let lut: Vec<f32> = (0..256).map(|v| srgb_to_linear(v as f32 / 255.0)).collect();

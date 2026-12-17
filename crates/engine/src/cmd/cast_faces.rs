@@ -118,11 +118,13 @@ impl FaceSearch {
 pub fn protect_faces(d: &DevelopSettings, faces: Vec<[f32; 4]>) -> DevelopSettings {
     let mut d = d.clone();
     // (a photo without people has nothing to protect: turning it on there would only mark the photo as edited)
-    if !faces.is_empty() && d.cast.skin <= 0.0 {
-        d.cast.skin = DEFAULT_SKIN;
+    if !faces.is_empty() {
+        if d.cast.skin <= 0.0 {
+            d.cast.skin = DEFAULT_SKIN;
+        }
+        d.set_section_enabled("cast", true);
     }
     d.cast_people = Some(faces);
-    d.set_section_enabled("cast", true);
     d
 }
 
@@ -173,7 +175,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Protect Skin on Faces",
         ["Photo", "Color Cast"],
         None,
-        "{ids?, everywhere?: bool (false)} — keep Color Cast's skin protection to the people in each photo (the selection, else the active photo): their face regions, or the faces the YuNet detector finds in a photo without any (`faces.models.download {id: \"yunet-2023mar\"}`); a photo with no faces then gets no protection. Turns protection on (60) where it was off. `everywhere: true` goes back to protecting every skin-coloured area. One undo step → {changed, photos: [{id, faces, from: regions|detector} | {id, error}], needDetector: photos left out because the detector isn't installed}",
+        "{ids?, everywhere?: bool (false)} — keep Color Cast's skin protection to the people in each photo (the selection, else the active photo): their face regions, or the faces the YuNet detector finds in a photo without any (`faces.models.download {id: \"yunet-2023mar\"}`); a photo with no faces then gets no protection. Turns protection on (60) where it was off. `everywhere: true` goes back to protecting every skin-coloured area. One undo step → {changed, photos: [{id, faces: the faces protection keeps to (the largest, at most 32), from: regions|detector} | {id, error}], needDetector: photos left out because the detector isn't installed}",
         has_selection,
         cast_faces
     )]
