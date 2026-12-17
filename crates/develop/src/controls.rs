@@ -19,6 +19,8 @@ pub enum Section {
     BwMix,
     Grading,
     Cast,
+    /// Fork: Subject & Background.
+    SubjectBg,
     Effects,
     Vignette,
     Grain,
@@ -42,6 +44,7 @@ impl Section {
             Section::BwMix => "B&W Mixer",
             Section::Grading => "Color Grading",
             Section::Cast => "Color Cast",
+            Section::SubjectBg => "Subject & Background",
             Section::Effects => "Effects",
             Section::Vignette => "Vignette",
             Section::Grain => "Grain",
@@ -258,6 +261,9 @@ controls! {
     "cast.highlights.tint" => cast.highlights.tint, "Highlights Tint", Cast, -100, 100, 0, 1, 0, Tint;
     "cast.balance" => cast.balance, "Balance", Cast, -100, 100, 0, 1, 0, Centered;
     "cast.skin" => cast.skin, "Protect Skin", Cast, 0, 100, 0, 1, 0, Gradient { from: "#7a7a7a", to: "#d89a78" };
+    "subjectBg.subject" => subject_bg.subject, "Subject", SubjectBg, -100, 100, 0, 1, 0, Gradient { from: "#303030", to: "#e8e8e8" };
+    "subjectBg.background" => subject_bg.background, "Background", SubjectBg, -100, 100, 0, 1, 0, Gradient { from: "#303030", to: "#e8e8e8" };
+    "subjectBg.separation" => subject_bg.separation, "Separation", SubjectBg, -100, 100, 0, 1, 0, Centered;
     "effects.texture" => effects.texture, "Texture", Effects, -100, 100, 0, 1, 0, Centered;
     "effects.clarity" => effects.clarity, "Clarity", Effects, -100, 100, 0, 1, 0, Centered;
     "effects.dehaze" => effects.dehaze, "Dehaze", Effects, -100, 100, 0, 1, 0, Centered;

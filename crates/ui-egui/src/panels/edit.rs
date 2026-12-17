@@ -24,6 +24,7 @@ mod histogram;
 mod lens_blur;
 mod mixer;
 mod sliders;
+mod subject_bg;
 
 use curve::curve_editor;
 use grading::grading;
@@ -187,6 +188,11 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         if open {
             curve_editor(app, ui, id, d);
         }
+        ui.add_space(8.0);
+    });
+    // Fork: Subject & Background, right after Light: the subject and the background lighter or darker
+    section(app, ui, &d, "subjectBg", "Subject & Background", |app, ui, d| {
+        subject_bg::subject_bg(app, ui, d);
         ui.add_space(8.0);
     });
     section(app, ui, &d, "color", "Color", |app, ui, d| {

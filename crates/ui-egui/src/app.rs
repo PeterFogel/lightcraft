@@ -586,7 +586,7 @@ impl LightcraftApp {
         let at = if loupe { self.session.active() } else { None };
         let backward = self.look_ahead.backward();
         self.session.prep_tick(mode, at, backward);
-        if self.session.preview_build.as_ref().is_some_and(|b| b.running()) {
+        if self.session.preview_build.as_ref().is_some_and(|b| b.running()) || self.session.depth_scan_busy() {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
         // a build that couldn't start tries again at its time, also when nothing else draws a frame

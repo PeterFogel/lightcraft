@@ -779,6 +779,40 @@ struct ToolView<'a> {
     aspect: f32,
 }
 
+/// Fork: Pick Subject (Subject & Background): a click on the photo makes everything at the depth there the subject.
+fn subject_pick(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, map: &CanvasMap) {
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+    }
+    if resp.clicked()
+        && let Some(q) = resp.interact_pointer_pos()
+    {
+        // the depth map lives on the photo as shot, as a mask's coordinates do
+        let n = map.for_mask(true).norm(q);
+        if let Err(e) = app.run("subjectBg.find", json!({"point": [n.x, n.y]})) {
+            app.toast(ui.ctx(), e);
+        }
+    }
+}
+
+/// Fork: Pick Depth (a Depth Range mask in Masking): a click selects the depths at the point clicked, a Shift-click
+/// adds them to the range.
+fn depth_pick(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, map: &CanvasMap) {
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+    }
+    let comp = app.ui.tool.strip_prefix("depthPick:").and_then(|c| c.parse::<usize>().ok());
+    if resp.clicked()
+        && let Some(q) = resp.interact_pointer_pos()
+    {
+        let n = map.for_mask(true).norm(q);
+        let extend = ui.input(|i| i.modifiers.shift);
+        if let Err(e) = app.run("mask.depthPick", json!({"point": [n.x, n.y], "extend": extend, "component": comp})) {
+            app.toast(ui.ctx(), e);
+        }
+    }
+}
+
 /// Route the pointer to the right panel's tool on the photo, or to the general interactions.
 fn tool_interaction(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, tv: &ToolView, v: &Views) {
     let (map, d) = (tv.map, tv.d);
@@ -787,11 +821,13 @@ fn tool_interaction(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Res
     }
     match tv.right {
         RightPanel::Crop => crop_overlay(app, ui, resp, map, tv.frame, d, tv.id),
+        RightPanel::Masking if app.ui.tool.starts_with("depthPick:") => depth_pick(app, ui, resp, map),
         RightPanel::Masking => mask_overlay(app, ui, resp, map, d),
         RightPanel::Remove => remove_overlay(app, ui, resp, map, d),
         RightPanel::RedEye => eye_overlay(app, ui, resp, map, d),
         RightPanel::Edit if app.ui.tool == "lensBlurShape" => lens_blur_shape_overlay(app, ui, resp, map, d),
         RightPanel::Edit if app.ui.tool == "lensBlurDepthFocus" => lens_blur_depth_overlay(app, ui, resp, map, d),
+        RightPanel::Edit if app.ui.tool == "subjectPick" => subject_pick(app, ui, resp, map),
         RightPanel::Edit if app.ui.tool.starts_with("lensBlur") => lens_blur_brush_overlay(app, ui, resp, map),
         _ => {
             // side by side / stacked: Before shows the same frame, so a click in its view (white
@@ -1344,6 +1380,20 @@ pub(crate) fn view_overlay(app: &LightcraftApp, d: &DevelopSettings) -> lightcra
     // (with its section closed the checkbox that turns it off is out of sight)
     if edit && shown && app.ui.cast_visualize && app.ui.section_open("cast") && !crate::is_bw(d) {
         return Overlay::CastAreas;
+    }
+    // Fork: Subject & Background's Show Subject (and while picking the subject): its mask in colour
+    if edit
+        && shown
+        && (app.ui.subject_visualize || app.ui.tool == "subjectPick")
+        && app.ui.section_open("subjectBg")
+        && let Some(m) = d.masks.iter().find(|m| m.name == lightcraft_develop::SubjectBackground::SUBJECT_MASK)
+    {
+        return Overlay::Mask {
+            id: m.id.min(u16::MAX as u32) as u16,
+            view: MaskView::parse(&app.ui.mask_overlay_mode).unwrap_or_default(),
+            color: app.ui.mask_overlay_color,
+            opacity: app.ui.mask_overlay_opacity.clamp(0.0, 100.0).round() as u8,
+        };
     }
     // Focus peaking, with the clipping warnings under it when both are on
     if let Some(o) = peaking_overlay(app) {

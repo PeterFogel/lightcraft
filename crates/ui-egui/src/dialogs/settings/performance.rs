@@ -254,6 +254,25 @@ fn background_prep(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
             patch = Some(json!({"develop": {"scope": scope}}));
         }
     });
+    // Fork: depth maps for Subject & Background and Depth Range masks
+    if lightcraft_engine::depth::AVAILABLE {
+        ui.add_space(4.0);
+        ui.label(RichText::new(crate::i18n::tr("Depth maps")).font(t.semibold(12.0)).color(t.text));
+        let depth_scopes = [(Scope::Marked, "Picks, rated and labelled"), (Scope::All, "Every photo"), (Scope::OnScreen, "Off")];
+        let mut scope = cur.depth.scope;
+        row(ui, t, crate::i18n::tr("Which photos"), |ui| {
+            if choices(ui, "settingsPrepScope-depth", &depth_scopes, &mut scope) {
+                patch = Some(json!({"depth": {"scope": scope}}));
+            }
+        });
+        hint(
+            ui,
+            t,
+            crate::i18n::tr(
+                "Works out the depth of photos in view while the computer is otherwise idle, so Subject & Background answers at once. About 2 to 3 seconds and 50 kB a photo; needs the depth model.",
+            ),
+        );
+    }
     if let Some(patch) = patch
         && let Err(e) = app.run("prefs.setBackgroundPrep", json!({"library": own, "settings": patch}))
     {

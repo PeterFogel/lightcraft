@@ -108,6 +108,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ("view.focusPeaking", "Focus Peaking", None, "View>Loupe Overlay"),
     ("view.visualizeHdr", "Visualize HDR", None, "View"),
     ("view.visualizeCast", "Visualize Color Cast", None, "Photo>Color Cast"),
+    ("view.visualizeSubject", "Show Subject", None, ""),
+    ("tool.subjectPick", "Pick Subject", None, ""),
     // in grids S expands/collapses stacks (the engine command it shadows)
     ("view.softProof", "Soft Proofing", Some("S"), "View"),
     ("view.histogram", "Histogram", Some("Cmd+Shift+H"), "Window"),
@@ -174,6 +176,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ("section.optics", "Optics", Some("Cmd+5"), "Window>Edit Sections"),
     ("section.lensBlur", "Lens Blur", Some("Cmd+6"), "Window>Edit Sections"),
     ("section.cast", "Color Cast", None, ""),
+    ("section.subjectBg", "Subject & Background", None, ""),
     ("section.calibration", "Calibration", None, ""),
     // {on?}; no params toggles. Opening one Edit section closes the others.
     ("view.soloSections", "Solo Mode", None, "Window>Edit Sections"),

@@ -30,6 +30,7 @@ pub mod crs_masks;
 pub mod demo;
 pub mod denoise;
 pub mod depth;
+pub mod depth_scan;
 pub mod devices;
 pub mod disk_space;
 pub mod disks;
@@ -458,6 +459,10 @@ pub struct Session {
     pub slide_backdrop: std::sync::Arc<slide::BackdropCache>,
     /// Where smart previews are kept when not in the library folder (persisted in prefs.json).
     pub smart_previews_dir: Option<std::path::PathBuf>,
+    /// Fork: depth maps worked out in the background ([`depth_scan`]).
+    pub(crate) depth_scan: Option<depth_scan::DepthScan>,
+    /// Fork: the background depth scan was stopped from its activity row (not again this run).
+    pub(crate) depth_scan_declined: bool,
     /// Untouched Local records of folders not browsed for this many days are forgotten when the
     /// library opens (0 = never; persisted in prefs.json). See `cmd/browse.rs`.
     pub forget_local_days: u32,
@@ -592,6 +597,8 @@ impl Session {
             slide_templates_cache: None,
             slide_backdrop: Default::default(),
             smart_previews_dir: None,
+            depth_scan: None,
+            depth_scan_declined: false,
             forget_local_days: lightcraft_catalog::DEFAULT_FORGET_DAYS,
             #[cfg(not(target_arch = "wasm32"))]
             apple_photos: None,
@@ -1237,6 +1244,15 @@ impl Session {
         let mut settings = settings;
         // Relight's ambient follows the lights, whatever edit moved or removed one
         crate::cmd::relight::sync_ambient(&mut settings);
+        // Subject & Background's two masks follow its sliders (and its sliders a deleted mask)
+        {
+            let now = self.develop_of(id);
+            crate::cmd::subject_bg::sync(&mut settings, now.as_deref(), |d| {
+                let map = crate::depth::known(self, id)?;
+                let sharp = crate::depth::cached_focus(self, id);
+                Some((crate::cmd::subject_bg::subject_shape(self, id, d, &map, None, sharp).0, map))
+            });
+        }
         // old masks (on the corrected frame) go onto the photo, from the frame they were drawn on:
         // masks this edit kept, under the photo's settings before it (a geometry edit then moves
         // the photo, not them); masks it brought in (paste, sync, a preset, a history step, a

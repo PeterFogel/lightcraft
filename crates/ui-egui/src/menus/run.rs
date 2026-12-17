@@ -922,6 +922,24 @@ fn ui_commands_5(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             }
             Ok(json!({"on": app.ui.cast_visualize}))
         }
+        "view.visualizeSubject" => {
+            // {on?}; no params toggles. Shown while the Subject & Background section is open.
+            app.ui.subject_visualize = p.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.subject_visualize);
+            if app.ui.subject_visualize && !app.ui.section_open("subjectBg") {
+                app.ui.toggle_section("subjectBg");
+            }
+            Ok(json!({"on": app.ui.subject_visualize}))
+        }
+        "tool.subjectPick" => {
+            // {on?}; no params toggles. A click on the photo then picks the subject there (`subjectBg.find {point}`).
+            let on = p.get("on").and_then(Value::as_bool).unwrap_or(app.ui.tool != "subjectPick");
+            if on {
+                app.ui.tool = "subjectPick".into();
+            } else if app.ui.tool == "subjectPick" {
+                app.ui.tool.clear();
+            }
+            Ok(json!({"on": on}))
+        }
         "view.softProof" => view_soft_proof_command(app, id, p),
         "view.histogram" => {
             app.ui.histogram = !app.ui.histogram;

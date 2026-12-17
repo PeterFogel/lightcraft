@@ -333,6 +333,8 @@ pub struct UiState {
     pub hdr_visualize: bool,
     /// Color Cast "Show Areas" (`view.visualizeCast`): the tonal ranges and the protected skin in colour.
     pub cast_visualize: bool,
+    /// Fork: Subject & Background "Show Subject" (`view.visualizeSubject`): the subject's mask in colour.
+    pub subject_visualize: bool,
     /// Red Eye panel: selected correction, and whether new ones are pet eyes.
     pub eye: usize,
     pub eye_pet: bool,
@@ -676,6 +678,7 @@ impl Default for UiState {
             point_color_visualize: false,
             hdr_visualize: false,
             cast_visualize: false,
+            subject_visualize: false,
             eye: 0,
             eye_pet: false,
             visualize_spots: false,

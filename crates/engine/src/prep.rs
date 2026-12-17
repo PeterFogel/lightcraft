@@ -92,6 +92,21 @@ impl Default for DevelopPrep {
     }
 }
 
+/// Fork: which photos get a depth map in the background ([`crate::depth_scan`]): [`Scope::Marked`]
+/// (picks, stars, colour labels; the default), [`Scope::All`] in view, or [`Scope::OnScreen`]: none,
+/// a map is made when an edit needs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DepthPrep {
+    pub scope: Scope,
+}
+
+impl Default for DepthPrep {
+    fn default() -> Self {
+        DepthPrep { scope: Scope::Marked }
+    }
+}
+
 /// The background preparation settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -99,6 +114,7 @@ pub struct PrepSettings {
     pub culling: ModePrep,
     pub library: ModePrep,
     pub develop: DevelopPrep,
+    pub depth: DepthPrep,
 }
 
 impl PrepSettings {
@@ -354,6 +370,8 @@ impl Session {
     /// Advance the background preparation (cheap; call every frame). `mode`: what the user is doing;
     /// `at`: the photo in the loupe (`None` in the grid), `backward`: stepping back.
     pub fn prep_tick(&mut self, mode: Mode, at: Option<PhotoId>, backward: bool) {
+        // Fork: depth maps for Subject & Background, alongside
+        self.depth_scan_tick();
         let settings = self.prep.settings();
         let want = settings.mode(mode);
         // the whole view's build follows its own row (Culling, or Library also while editing): its

@@ -130,11 +130,122 @@ fn stored(s: &Session, id: PhotoId) -> Option<SegMask> {
     })
 }
 
-/// Photo `id`'s depth map: one its masks already hold, else computed with the model.
+/// Fork: where photo `id`'s depth map is kept beside the library (`depth-maps/<photo>-<model>.json`), so
+/// Subject & Background and Depth Range masks find it again without the model: `None` for a library that
+/// is not on disk.
+fn cache_path(s: &Session, id: PhotoId) -> Option<PathBuf> {
+    s.library.as_ref().filter(|l| l.on_disk).map(|l| l.dir.join("depth-maps").join(format!("{}-{MODEL_ID}.json", id.0)))
+}
+
+/// Largest depth-map cache file read (a 384² grid is ~30–150 kB).
+const MAX_CACHE_FILE: u64 = 4 << 20;
+
+/// A cached depth map and the orientation of the photo it was computed on (maps live on the oriented photo).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Cached {
+    orientation: lightcraft_geom::Orientation,
+    map: SegMask,
+    /// The depth (0 nearest … 1 farthest) that is sharpest in the photo, where the lens focused
+    /// ([`sharpest_depth`]), when it stands out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    focus: Option<f64>,
+}
+
+/// The orientation photo `id` is shown in now.
+fn orientation(s: &Session, id: PhotoId) -> lightcraft_geom::Orientation {
+    s.develop_of(id).map(|d| d.orientation).unwrap_or_default()
+}
+
+/// Fork: photo `id`'s depth map from the library's cache (computed earlier, at import or by an edit), when it
+/// was computed on the photo turned as it is now.
+pub fn cached(s: &Session, id: PhotoId) -> Option<SegMask> {
+    let path = cache_path(s, id)?;
+    if std::fs::metadata(&path).ok()?.len() > MAX_CACHE_FILE {
+        return None;
+    }
+    let c: Cached = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let g = c.map;
+    (c.orientation == orientation(s, id) && g.side as usize == SIDE && !g.data.is_empty() && g.logits().is_some()).then_some(g)
+}
+
+/// Fork: the depth photo `id` is sharpest at, from the library's cache (worked out with its depth map).
+pub fn cached_focus(s: &Session, id: PhotoId) -> Option<f64> {
+    let path = cache_path(s, id)?;
+    if std::fs::metadata(&path).ok()?.len() > MAX_CACHE_FILE {
+        return None;
+    }
+    let c: Cached = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    (c.orientation == orientation(s, id)).then_some(c.focus).flatten().filter(|f| f.is_finite())
+}
+
+/// Whether the library's cache has a file for photo `id` (cheap: not read).
+pub fn has_cache_file(s: &Session, id: PhotoId) -> bool {
+    cache_path(s, id).is_some_and(|p| p.is_file())
+}
+
+/// Whether photo `id` has a depth map in the library's cache.
+pub fn is_cached(s: &Session, id: PhotoId) -> bool {
+    cached(s, id).is_some()
+}
+
+/// Keep photo `id`'s depth map in the library's cache (best effort: a library that is not on disk, or a
+/// write that fails, only means it is computed again next time).
+pub fn remember(s: &Session, id: PhotoId, map: &SegMask, focus: Option<f64>) {
+    let Some(path) = cache_path(s, id) else { return };
+    if cached(s, id).as_ref() == Some(map) && (focus.is_none() || cached_focus(s, id) == focus) {
+        return;
+    }
+    let entry = Cached { orientation: orientation(s, id), map: map.clone(), focus };
+    let write = || -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&entry).map_err(std::io::Error::other)?)?;
+        std::fs::rename(&tmp, &path)
+    };
+    if let Err(e) = write() {
+        log::warn!("depth map cache {}: {e}", path.display());
+    }
+}
+
+/// Forget photo `id`'s cached depth map (its file changed).
+pub fn forget(s: &Session, id: PhotoId) {
+    if let Some(p) = cache_path(s, id) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// Photo `id`'s depth map without running the model: the library's cache, else one its settings hold.
+pub fn known(s: &Session, id: PhotoId) -> Option<SegMask> {
+    cached(s, id).or_else(|| stored(s, id))
+}
+
+/// Photo `id`'s depth map: one its masks already hold, else the library's cache, else computed with the
+/// model (and then cached).
 pub fn depth_map(s: &mut Session, id: PhotoId) -> Result<SegMask, EngineError> {
-    if let Some(g) = stored(s, id) {
+    // the cache first: a mask pasted from another photo carries that photo's map
+    if let Some(g) = cached(s, id) {
         return Ok(g);
     }
+    if let Some(g) = stored(s, id) {
+        remember(s, id, &g, None);
+        return Ok(g);
+    }
+    let (g, focus) = compute(s, id)?;
+    remember(s, id, &g, focus);
+    Ok(g)
+}
+
+/// Photo `id`'s depth map computed with the model (2–3 s on a CPU).
+pub fn compute(s: &mut Session, id: PhotoId) -> Result<(SegMask, Option<f64>), EngineError> {
+    let (dir, job) = job(s, id)?;
+    run(&dir, job).map_err(EngineError::Other)
+}
+
+/// The model's folder and the render of photo `id` the model looks at (made on the session's thread;
+/// [`run`] then works anywhere).
+pub(crate) fn job(s: &mut Session, id: PhotoId) -> Result<(PathBuf, crate::media::RenderJob), EngineError> {
     if !AVAILABLE {
         return Err(EngineError::Other("depth maps are not available in this build".into()));
     }
@@ -146,19 +257,72 @@ pub fn depth_map(s: &mut Session, id: PhotoId) -> Result<SegMask, EngineError> {
     // the photo as shot, not as already blurred: a blurred background reads as farther or flat
     d.lens_blur.enabled = false;
     let job = s.preview_job(id, LOOK_EDGE, LOOK_EDGE, false, &d).ok_or_else(|| EngineError::Other("no such photo".into()))?;
-    let img = job.run().rendered.map_err(EngineError::Other)?.image;
+    Ok((dir, job))
+}
+
+/// Render `job` and work out its depth map with the model in `dir`.
+/// Render `job` and work out its depth map with the model in `dir`, and the depth the photo is sharpest at.
+pub(crate) fn run(dir: &std::path::Path, job: crate::media::RenderJob) -> Result<(SegMask, Option<f64>), String> {
+    let img = job.run().rendered?.image;
     let (w, h) = (img.width, img.height);
     let rgb: Vec<u8> = img.data.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
     #[cfg(feature = "sam")]
     {
-        let depth = model::infer(&dir, &rgb, w, h).map_err(EngineError::Other)?;
-        Ok(SegMask::from_depth(SIDE, &to_grid(&depth.values, depth.width, depth.height, SIDE)))
+        let depth = model::infer(dir, &rgb, w, h)?;
+        let grid = to_grid(&depth.values, depth.width, depth.height, SIDE);
+        let focus = sharpest_depth(&rgb, w, h, &grid, SIDE);
+        Ok((SegMask::from_depth(SIDE, &grid), focus))
     }
     #[cfg(not(feature = "sam"))]
     {
         let _ = (dir, rgb, w, h);
-        Err(EngineError::Other("depth maps are not available in this build".into()))
+        Err("depth maps are not available in this build".into())
     }
+}
+
+/// Fork: where the lens focused, from the photo itself: the depth (0 nearest … 1 farthest, of `grid`, a
+/// `side × side` depth grid over the photo) whose sharpest detail is the sharpest, in a `w × h` RGB render.
+/// Each depth band's sharpness is the 90th percentile of its pixels' Laplacian (the detail of its
+/// sharpest parts, not of its smooth ones), a little more in the middle of the frame. `None` when no
+/// band stands out (a photo sharp from front to back, or one too small to judge).
+pub fn sharpest_depth(rgb: &[u8], w: usize, h: usize, grid: &[f32], side: usize) -> Option<f64> {
+    const BINS: usize = 32;
+    if w < 16 || h < 16 || rgb.len() < w * h * 3 || side == 0 || grid.len() < side * side {
+        return None;
+    }
+    let luma: Vec<f32> = rgb.chunks_exact(3).map(|p| 0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2])).collect();
+    let mut bins: Vec<Vec<(f32, f32)>> = vec![Vec::new(); BINS];
+    for y in (1..h - 1).step_by(2) {
+        for x in (1..w - 1).step_by(2) {
+            let i = y * w + x;
+            let lap = (4.0 * luma[i] - luma[i - 1] - luma[i + 1] - luma[i - w] - luma[i + w]).abs();
+            let (nx, ny) = (x as f32 / w as f32, y as f32 / h as f32);
+            let g = grid[((ny * side as f32) as usize).min(side - 1) * side + ((nx * side as f32) as usize).min(side - 1)];
+            let centre = 1.0 - 0.5 * ((nx - 0.5).powi(2) + (ny - 0.5).powi(2)) / 0.5;
+            bins[((g * BINS as f32) as usize).min(BINS - 1)].push((lap * centre, g));
+        }
+    }
+    let total: usize = bins.iter().map(Vec::len).sum();
+    let mut scores: Vec<(f32, usize)> = Vec::new();
+    for (b, v) in bins.iter_mut().enumerate() {
+        if v.len() * 200 < total {
+            continue;
+        }
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        scores.push((v[v.len() * 9 / 10].0, b));
+    }
+    scores.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let (best, at) = *scores.first()?;
+    // it stands out: clearly sharper than the median band
+    let median = scores[scores.len() / 2].0;
+    if best.partial_cmp(&(1.5 * median.max(1e-3))) != Some(std::cmp::Ordering::Greater) {
+        return None;
+    }
+    // the middle depth of the band's sharpest pixels
+    let v = &bins[at];
+    let mut sharp: Vec<f32> = v[v.len() * 9 / 10..].iter().map(|p| p.1).collect();
+    sharp.sort_by(f32::total_cmp);
+    sharp.get(sharp.len() / 2).map(|d| f64::from(*d))
 }
 
 /// Relative inverse depths (larger = nearer) → a `side × side` grid of 0 (nearest) … 1 (farthest),

@@ -199,6 +199,11 @@ pub struct DevelopSettings {
     pub crop: Crop,
     pub orientation: Orientation,
     pub masks: Vec<Mask>,
+    /// Fork: Subject & Background: lighten or darken the photo's subject and its background, found from the
+    /// depth map, through two masks the engine keeps in step with these values. Not written while it is the
+    /// default, so settings without it keep their JSON and `hash64`.
+    #[serde(skip_serializing_if = "SubjectBackground::is_default")]
+    pub subject_bg: SubjectBackground,
     pub spots: Vec<Spot>,
     /// Red eye corrections; the first [`MAX_RED_EYES`] render.
     pub red_eye: Vec<RedEye>,
@@ -285,6 +290,7 @@ impl Default for DevelopSettings {
             crop: Crop::default(),
             orientation: Orientation::Normal,
             masks: Vec::new(),
+            subject_bg: SubjectBackground::default(),
             spots: Vec::new(),
             red_eye: Vec::new(),
             lens_blur: LensBlur::default(),
@@ -686,6 +692,36 @@ impl ColorCast {
     /// Whether nothing is set (the stage changes nothing).
     pub fn is_default(&self) -> bool {
         *self == ColorCast::default()
+    }
+}
+
+/// Fork: Subject & Background, each −100..100: the subject lighter (above 0) or darker, the background
+/// likewise, and Separation, both at once in opposite directions (above 0 the subject lighter and the
+/// background darker). They render through two masks, [`SubjectBackground::SUBJECT_MASK`] and
+/// [`SubjectBackground::BACKGROUND_MASK`], that the engine creates from the photo's depth map and keeps in
+/// step with these values.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubjectBackground {
+    pub subject: f64,
+    pub background: f64,
+    pub separation: f64,
+}
+
+impl SubjectBackground {
+    /// The name of the mask that carries the subject's part.
+    pub const SUBJECT_MASK: &'static str = "Subject (Depth)";
+    /// The name of the mask that carries the background's part (the subject's mask, inverted).
+    pub const BACKGROUND_MASK: &'static str = "Background (Depth)";
+
+    /// Whether `m` is one of the two masks Subject & Background keeps.
+    pub fn is_managed(m: &Mask) -> bool {
+        m.name == Self::SUBJECT_MASK || m.name == Self::BACKGROUND_MASK
+    }
+
+    /// Whether nothing is set.
+    pub fn is_default(&self) -> bool {
+        *self == SubjectBackground::default()
     }
 }
 

@@ -1210,6 +1210,18 @@ fn depth_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, comp: usize, range
     if r.changed() {
         app.ui.depth_map = map;
     }
+    // Fork: Pick Depth: a click on the photo selects everything at the depth there (Shift adds it to the range)
+    let tool = format!("depthPick:{comp}");
+    let active = app.ui.tool == tool;
+    let r = crate::widgets::text_button(ui, &format!("depthPick{comp}"), "Pick Depth", active)
+        .on_hover_text(crate::i18n::tr("Click the photo: everything at that distance is selected (Shift-click adds to the range)"));
+    if r.clicked() {
+        if active {
+            app.ui.tool.clear();
+        } else {
+            app.ui.tool = tool;
+        }
+    }
 }
 
 #[cfg(test)]

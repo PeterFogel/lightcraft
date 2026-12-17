@@ -48,6 +48,7 @@ pub mod missing;
 pub mod my_style;
 mod organize;
 pub mod recipe_profile;
+pub(crate) mod subject_bg;
 pub(crate) use organize::fix_selection;
 mod prefs;
 mod preset_files;
@@ -168,6 +169,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(color_contrast::specs());
         v.extend(relight::specs());
         v.extend(looks::specs());
+        v.extend(subject_bg::specs());
         v.extend(depth::specs());
         v.extend(rebuild::specs());
         v.extend(match_colors::specs());

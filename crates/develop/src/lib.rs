@@ -59,6 +59,10 @@ impl DevelopSettings {
         if let (Some(o), Ok(cast)) = (v.as_object_mut(), serde_json::to_value(self.cast)) {
             o.entry("cast").or_insert(cast);
         }
+        // and so is Subject & Background
+        if let (Some(o), Ok(sb)) = (v.as_object_mut(), serde_json::to_value(self.subject_bg)) {
+            o.entry("subject_bg").or_insert(sb);
+        }
         v
     }
 
@@ -146,7 +150,7 @@ impl DevelopSettings {
     /// Calibration the pipeline switches off where it applies them. Borrowed when every section is on.
     pub fn effective(&self) -> std::borrow::Cow<'_, DevelopSettings> {
         let off = |section: &str| !self.section_enabled(section);
-        if !(off("light") || off("color") || off("detail") || off("cast")) {
+        if !(off("light") || off("color") || off("detail") || off("cast") || off("subjectBg")) {
             return std::borrow::Cow::Borrowed(self);
         }
         let mut d = self.clone();
@@ -165,6 +169,10 @@ impl DevelopSettings {
         }
         if off("cast") {
             d.cast = ColorCast::default();
+        }
+        // Subject & Background renders through its two masks: with its eye off they contribute nothing
+        if off("subjectBg") {
+            d.masks.retain(|m| !SubjectBackground::is_managed(m));
         }
         std::borrow::Cow::Owned(d)
     }
