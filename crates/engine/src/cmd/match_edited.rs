@@ -335,7 +335,7 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![cmd!(
         "develop.matchEdited",
         "Match Edited Photos",
-        ["Photo"],
+        ["Photo", "My Style"],
         None,
         "{ids?, from?: [photo ids] (default: the edited ones among the photos), exposureFromCamera?: 0..1 (default 0: the share of the exposure change decided by the light the camera gathered (shutter, aperture, ISO); the rest by each photo's brightness), whiteBalance?: followCamera (default: keep the edited photo's offset from the camera's white) | copy (the same numbers)} — the photos not edited yet (the selection, else the active photo) take the settings of the most similar edited one (capture time, brightness, camera white; not crop, masks or spot removal), with exposure, white balance and Color Cast's tonal shifts fitted to each photo; one undo step. A photo matched this way teaches once it is edited by hand → {changed, from: teacher ids, matched: [{id, from, exposure, castFitted: whether Color Cast's tonal shifts were fitted to the photo (the edited photo corrected a cast; each photo keeps the same distance from what Remove Color Cast would do)}], unread: ids whose pixels could not be read (matched by metadata only), keptWhiteBalance: ids that kept their own white balance (another scale than the teacher's)}",
         has_selection,
