@@ -206,6 +206,7 @@ fn a_recipe_profile_goes_on_any_raw_and_stays_with_the_recipe_when_renamed() {
             color_matrix: [Some(lightcraft_raw::Mat3([[3.24, -1.54, -0.5], [-0.97, 1.88, 0.04], [0.06, -0.2, 1.06]])), None],
             ..Default::default()
         },
+        neutral_tint: None,
     };
     let fitted = |name: &str| recipe_profile::Fitted { name: "Portra".into(), photos: 3, dcp: lightcraft_raw::dcp::write_dcp(&dcp(name)).unwrap() };
     let made = recipe_profile::install(&mut s, fitted("Recipe Portra")).unwrap();

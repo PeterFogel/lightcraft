@@ -159,7 +159,12 @@ pub fn fit(plan: &Plan, cancel: &AtomicBool, progress: &(dyn Fn(usize) + Sync)) 
             Some(tags)
         })
         .ok_or("the camera's colour facts could not be read")?;
-    let dcp = lightcraft_raw::dcp::DcpProfile { name: format!("{PREFIX}{}", plan.name), camera_model: plan.camera.clone(), color: colour };
+    let dcp = lightcraft_raw::dcp::DcpProfile {
+        name: format!("{PREFIX}{}", plan.name),
+        camera_model: plan.camera.clone(),
+        color: colour,
+        neutral_tint: None,
+    };
     let dcp = lightcraft_raw::dcp::write_dcp(&dcp).map_err(|e| e.to_string())?;
     Ok(Fitted { name: plan.name.clone(), photos: profile.files, dcp })
 }
