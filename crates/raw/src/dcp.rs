@@ -21,6 +21,9 @@ pub struct DcpProfile {
     pub camera_model: String,
     /// The colour model: illuminants, matrices and the profile look (hue/sat map, look table, tone curve).
     pub color: ColorData,
+    /// LightCraft's own tint of grey by brightness, from a private tag ([`crate::profile::NeutralTint`]).
+    #[serde(default)]
+    pub neutral_tint: Option<crate::profile::NeutralTint>,
 }
 
 impl DcpProfile {
@@ -52,7 +55,12 @@ pub use craft_raw::dcp::{DcpError, MAX_DCP_BYTES, is_dcp, read_dcp};
 /// Parse the shared file model, keeping application color types at the boundary.
 pub fn parse_dcp(bytes: &[u8]) -> Result<DcpProfile, DcpError> {
     let p = craft_raw::dcp::parse_dcp(bytes)?;
-    Ok(DcpProfile { name: p.name, camera_model: p.camera_model, color: crate::convert::color(p.color) })
+    Ok(DcpProfile {
+        name: p.name,
+        camera_model: p.camera_model,
+        color: crate::convert::color(p.color),
+        neutral_tint: crate::profile::NeutralTint::from_dcp(bytes),
+    })
 }
 
 /// Write profile wire fields through craft-raw; shot/application policy is not serialized.
@@ -91,6 +99,11 @@ mod tests {
     /// A minimal single-illuminant profile (our own numbers) built in memory: no profile file is
     /// committed to the repository.
     pub(crate) fn synthetic_dcp(little: bool, with_hue_sat: bool) -> Vec<u8> {
+        synthetic_dcp_tinted(little, with_hue_sat, &[])
+    }
+
+    /// [`synthetic_dcp`] with a LightCraft grey tint (`(log2 Y, r, g, b)` knots; none when empty).
+    fn synthetic_dcp_tinted(little: bool, with_hue_sat: bool, tint: &[[f32; 4]]) -> Vec<u8> {
         // entries: (tag, type, count, payload bytes)
         let mut entries: Vec<(u16, u16, u32, Vec<u8>)> = Vec::new();
         let u16b = |v: u16| if little { v.to_le_bytes().to_vec() } else { v.to_be_bytes().to_vec() };
@@ -122,6 +135,11 @@ mod tests {
                 [f(0.0), f(1.0), f(1.0), f(5.0), f(1.1), f(1.0), f(0.0), f(1.0), f(1.0), f(-5.0), f(0.9), f(1.0)].concat(),
             ));
         }
+        if !tint.is_empty() {
+            let f = |v: f32| if little { v.to_le_bytes().to_vec() } else { v.to_be_bytes().to_vec() };
+            let payload: Vec<u8> = tint.iter().flatten().flat_map(|v| f(*v)).collect();
+            entries.push((crate::profile::NEUTRAL_TINT_TAG, 11, (tint.len() * 4) as u32, payload));
+        }
         entries.sort_by_key(|e| e.0);
         let mut out = if little { b"IIRC".to_vec() } else { b"MMCR".to_vec() };
         out.extend(u32b(8));
@@ -151,6 +169,29 @@ mod tests {
         out.extend(ifd);
         out.extend(tail);
         out
+    }
+
+    #[test]
+    fn a_grey_tint_warms_bright_grey_and_greens_dark_grey() {
+        // our own numbers: green shadows, warm highlights, the shape of a negative film look
+        let knots = [[-6.0, 0.95, 1.02, 0.97], [-1.0, 1.06, 0.98, 0.94]];
+        for little in [true, false] {
+            let p = parse_dcp(&synthetic_dcp_tinted(little, true, &knots)).unwrap();
+            let tint = p.neutral_tint.as_ref().expect("the private tag is read");
+            let t = crate::profile::ProfileTables::with_tint(&p.color.profile, 1.0, Some(tint)).unwrap();
+            let plain = crate::profile::ProfileTables::with_tint(&p.color.profile, 1.0, None).unwrap();
+            for (y, warm) in [(0.5f32, true), (0.01, false)] {
+                let (a, b) = (t.apply([y; 3], 1.0), plain.apply([y; 3], 1.0));
+                if warm {
+                    assert!(a[0] > b[0] && a[2] < b[2], "bright grey turns warm: {a:?} vs {b:?}");
+                } else {
+                    assert!(a[1] > b[1] && a[0] < b[0], "dark grey turns green: {a:?} vs {b:?}");
+                }
+            }
+        }
+        // a profile without the tag, or with gains no film look would have, has none
+        assert!(parse_dcp(&synthetic_dcp(true, true)).unwrap().neutral_tint.is_none());
+        assert!(parse_dcp(&synthetic_dcp_tinted(true, true, &[[-6.0, 9.0, 1.0, 1.0], [-1.0, 1.0, 1.0, 1.0]])).unwrap().neutral_tint.is_none());
     }
 
     #[test]
