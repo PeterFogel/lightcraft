@@ -339,6 +339,8 @@ pub enum Dialog {
     /// before they move to Recently Deleted (`library.deleteRejected`).
     DeleteRejected {
         ids: Vec<u64>,
+        /// The photo shown large instead of the grid of all of them.
+        open: Option<u64>,
     },
     /// Confirm moving photos dropped on a Folders row into that folder on disk
     /// (`photo.moveToFolder`). `name`: the folder's name, as the question says it.
