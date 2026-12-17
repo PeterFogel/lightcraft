@@ -403,7 +403,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(
             "develop.applyFujiRecipe",
             "Match Camera JPEG",
-            ["Photo"],
+            ["Photo", "Color & Retouch"],
             None,
             "{ids?} (default: the selection) — each Fujifilm raw goes back to the look fitted to its camera JPEG (the default profile; it already holds the film simulation, tone and colour of the camera recipe) and gets the recipe's clarity and grain, which the fit can't learn; white balance stays As Shot; one undo step. Settings ▸ Import ▸ Start raws from the camera recipe does it on import → {changed}",
             has_selection,

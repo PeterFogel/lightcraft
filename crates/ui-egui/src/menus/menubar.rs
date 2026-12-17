@@ -271,7 +271,6 @@ const LAYOUT: &[(&str, &[&str])] = &[
             "@Color & Retouch",
             "denoise.byIso",
             "@Color Cast",
-            "develop.applyFujiRecipe",
             "develop.updateProcess",
             "dialog.createPreset",
             "---",
