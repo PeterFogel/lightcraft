@@ -53,10 +53,10 @@ pub fn button(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, r: Rect) {
     // the count, in the reject colour, so it reads as "this many to throw away"
     let c = r.right_top() + vec2(-3.0, 8.0);
     let label = if n > 99 { "99+".to_string() } else { n.to_string() };
-    let g = ui.painter().layout_no_wrap(label, t.semibold(9.5), t.canvas);
+    let g = ui.painter().layout_no_wrap(label, t.semibold(9.5), Color32::WHITE);
     let w = (g.size().x + 6.0).max(14.0);
     ui.painter().rect_filled(Rect::from_center_size(c, vec2(w, 14.0)), 7.0, t.reject);
-    ui.painter().galley(c - g.size() / 2.0, g, t.canvas);
+    ui.painter().galley(c - g.size() / 2.0, g, Color32::WHITE);
     let resp = resp.on_hover_text(tip);
     if resp.clicked() {
         open(app);
@@ -71,12 +71,7 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, ids: &[u64])
     }
     let n = ids.len();
     ui.label(egui::RichText::new(crate::i18n::tr_format!("Move {n} rejected photo{} to Recently Deleted?", if n == 1 { "" } else { "s" }, n = n)));
-    ui.label(
-        egui::RichText::new(crate::i18n::tr(
-            "The files on disk stay. A RAW+JPEG pair goes as a whole. They can be restored from Recently Deleted until it is emptied.",
-        ))
-        .color(t.text_dim),
-    );
+    ui.label(egui::RichText::new(crate::i18n::tr("The files on disk stay; Recently Deleted can restore them.")).color(t.text_dim));
     ui.add_space(8.0);
     let ppp = ui.ctx().pixels_per_point();
     let width = ui.available_width().clamp(3.0 * CELL, 6.0 * (CELL + 6.0));
