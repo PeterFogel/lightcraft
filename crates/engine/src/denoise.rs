@@ -39,6 +39,7 @@ use crate::{Selection, Session};
 mod builtin;
 mod gpu;
 mod model;
+mod preview;
 mod products;
 mod session;
 mod settings;
@@ -56,6 +57,7 @@ use model::{GpuSide, Network, RemoteSide, network, worth_retrying};
 pub(crate) use model::{Loader, Model};
 #[cfg(feature = "denoise")]
 pub use model::{Serving, serving};
+pub use preview::{Phase as PreviewPhase, PreviewImage};
 pub(crate) use products::eligible;
 #[cfg(test)]
 pub(crate) use products::{Active, JobSpec, MakeError, Progress, make_product};

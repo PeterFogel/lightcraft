@@ -592,8 +592,8 @@ fn toggle(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => PhotoId(v.as_u64().ok_or_else(|| bad(C, "`id` must be a photo id"))?),
         None => s.active().ok_or_else(|| bad(C, "select a raw photo"))?,
     };
-    let photo = s.catalog.photo(id).ok_or_else(|| bad(C, "no such photo"))?;
-    if !crate::denoise::eligible(photo) {
+    let photo = s.catalog.photo(id).cloned().ok_or_else(|| bad(C, "no such photo"))?;
+    if !crate::denoise::eligible(&photo) {
         return Err(bad(C, "AI Denoise applies to raw photos developed from their sensor data"));
     }
     let mut d = (*s.develop_of(id).ok_or_else(|| bad(C, "no such photo"))?).clone();
@@ -611,8 +611,10 @@ fn toggle(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     // The switch is its own setting: the Amount stays where it is (0 included) when it is flipped, so flipping compares
-    // with and without. A photo that never had an Amount starts at 50 the first time.
-    let amount = if on && d.enhance.denoise_on.is_none() && d.enhance.denoise <= 0.0 { 50.0 } else { d.enhance.denoise };
+    // with and without. Fork: a photo that never had an Amount starts at its automatic one (by camera, ISO and
+    // exposure; 50 when that cannot be told) the first time.
+    let first = on && d.enhance.denoise_on.is_none() && d.enhance.denoise <= 0.0;
+    let amount = if first { auto_amount(&photo, &d).map_or(50.0, |a| a.amount.max(AUTO_MIN_ON)) } else { d.enhance.denoise };
     if d.enhance.denoise != amount || d.enhance.denoise_on != Some(on) {
         s.end_interaction()?;
         d.enhance.denoise = amount;
@@ -620,9 +622,8 @@ fn toggle(s: &mut Session, p: &Value) -> Result<Value> {
         let op = s.develop_op(id, d, "AI Denoise").ok_or_else(|| bad(C, "no such photo"))?;
         s.commit("AI Denoise", op)?;
     }
-    if on {
-        s.denoise_enqueue(&[id], true, false);
-    } else {
+    // Fork: nothing is denoised in the background for it (the hover preview shows it, the export makes it)
+    if !on {
         s.denoise_cancel(Some(id), false);
     }
     Ok(json!({"id": id.0, "enabled": on, "amount": amount}))
@@ -654,43 +655,99 @@ fn queue(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(v)
 }
 
-/// Steps of the Denoise amount by ISO: from this ISO up, this amount (until the next step).
-const ISO_STEPS: &[(u32, f64)] = &[(800, 25.0), (1600, 40.0), (3200, 50.0), (6400, 60.0)];
+/// Fork: the Amount AI Denoise starts at for a photo, from how noisy it is likely to look: its ISO, how far the photo
+/// is brightened (the Exposure slider) and how big its sensor is. Points of `(ISO on an APS-C sensor, Amount)` with
+/// the Amount straight between them on a log scale of ISO: an X-T30's ISO 800 gets 25, 1600 40, 3200 50, 6400 60. (The
+/// slider is shaped so 25 already removes three quarters of the noise and 50 nearly all, [`crate::media::denoise_mix`].)
+const AUTO_CURVE: &[(f64, f64)] =
+    &[(200.0, 0.0), (400.0, 12.0), (800.0, 25.0), (1600.0, 40.0), (3200.0, 50.0), (6400.0, 60.0), (12800.0, 68.0), (25600.0, 75.0)];
 
-/// The amount for `iso` from `steps` (sorted by ISO): the step at or below it, `None` below the first.
-fn amount_for_iso(steps: &[(u32, f64)], iso: u32) -> Option<f64> {
-    steps.iter().rev().find(|(from, _)| iso >= *from).map(|(_, a)| *a).filter(|a| *a > 0.0)
+/// The smallest Amount switching AI Denoise on gives (a clean photo still gets a touch, so the switch shows something).
+const AUTO_MIN_ON: f64 = 10.0;
+
+/// What [`auto_amount`] decided, and from what.
+pub(crate) struct AutoDenoise {
+    pub amount: f64,
+    pub iso: u32,
+    /// The ISO an APS-C sensor would need for the same noise in the developed photo.
+    pub effective_iso: f64,
+    pub sensor: &'static str,
 }
 
-/// Fork: turn AI Denoise on for many raw photos at once, with an amount by their ISO. Photos whose Denoise was ever
-/// switched (on or off) keep what they have; photos below the lowest step, without an ISO or not raw are skipped.
-fn by_iso(s: &mut Session, p: &Value) -> Result<Value> {
-    const C: &str = "denoise.byIso";
+/// How much a sensor's noise differs from an APS-C sensor's in the whole picture, as a factor on ISO (its area relative
+/// to APS-C's, inverted): Fujifilm's GFX is medium format, its X cameras APS-C. Other cameras count as APS-C.
+fn sensor_of(p: &lightcraft_catalog::Photo) -> (f64, &'static str) {
+    let camera = p.meta.camera.to_ascii_uppercase();
+    if camera.contains("GFX") { (1.0 / 3.96, "medium format") } else { (1.0, "APS-C") }
+}
+
+/// The automatic Amount of photo `p` developed with `d` (see [`AUTO_CURVE`]); `None` without an ISO.
+pub(crate) fn auto_amount(p: &lightcraft_catalog::Photo, d: &lightcraft_develop::DevelopSettings) -> Option<AutoDenoise> {
+    let iso = p.meta.iso.filter(|&i| i > 0)?;
+    let (factor, sensor) = sensor_of(p);
+    // brightening by the Exposure slider lifts the noise with the picture (darkening does not take it away as much)
+    let ev = if d.light.exposure.is_finite() { d.light.exposure.clamp(-1.0, 5.0) } else { 0.0 };
+    let effective_iso = f64::from(iso) * factor * 2f64.powf(ev);
+    Some(AutoDenoise { amount: amount_for(AUTO_CURVE, effective_iso), iso, effective_iso, sensor })
+}
+
+/// The Amount for `iso` on `curve` (sorted by ISO), straight between its points on a log scale of ISO, flat past its ends.
+fn amount_for(curve: &[(f64, f64)], iso: f64) -> f64 {
+    let (Some(first), Some(last)) = (curve.first(), curve.last()) else { return 0.0 };
+    if !iso.is_finite() || iso <= first.0 {
+        return first.1;
+    }
+    if iso >= last.0 {
+        return last.1;
+    }
+    for w in curve.windows(2) {
+        if let [(i0, a0), (i1, a1)] = w
+            && iso <= *i1
+        {
+            let t = (iso.ln() - i0.ln()) / (i1.ln() - i0.ln()).max(1e-9);
+            return (a0 + (a1 - a0) * t).round();
+        }
+    }
+    last.1
+}
+
+/// Fork: `denoise.auto` — set AI Denoise's Amount automatically (by camera, ISO and exposure) on many raw photos at once,
+/// as one undo step. A photo that needs some gets AI Denoise switched on with its Amount; one too clean to need any is
+/// left as it is (`skipped.clean`). Nothing is denoised in the background: the export makes it.
+fn auto(s: &mut Session, p: &Value) -> Result<Value> {
+    const C: &str = "denoise.auto";
     let ids: Vec<PhotoId> = match super::photo_ids(p, C)? {
         Some(ids) => ids,
-        None => s.selection.active.iter().chain(s.selection.ids.iter()).copied().collect::<std::collections::BTreeSet<_>>().into_iter().collect(),
+        None => match super::photo_id(p, C)? {
+            Some(id) => vec![id],
+            None => s.selection.active.iter().chain(s.selection.ids.iter()).copied().collect::<std::collections::BTreeSet<_>>().into_iter().collect(),
+        },
     };
     if ids.is_empty() {
         return Err(bad(C, "select the photos to denoise"));
     }
-    let mut steps: Vec<(u32, f64)> = match p.get("steps") {
-        None => ISO_STEPS.to_vec(),
-        Some(Value::Array(a)) => a
-            .iter()
-            .map(|st| {
-                let iso = st.get("iso").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok());
-                let amount = st.get("amount").and_then(Value::as_f64).filter(|a| a.is_finite() && (0.0..=100.0).contains(a));
-                iso.zip(amount).ok_or_else(|| bad(C, "each step is {iso: number, amount: 0..100}"))
-            })
-            .collect::<Result<_>>()?,
+    // a custom curve (automation): [{iso, amount}], sorted here
+    let curve: Option<Vec<(f64, f64)>> = match p.get("steps") {
+        None => None,
+        Some(Value::Array(a)) => {
+            let mut c = a
+                .iter()
+                .map(|st| {
+                    let iso = st.get("iso").and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0);
+                    let amount = st.get("amount").and_then(Value::as_f64).filter(|a| a.is_finite() && (0.0..=100.0).contains(a));
+                    iso.zip(amount).ok_or_else(|| bad(C, "each step is {iso: number, amount: 0..100}"))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            c.sort_by(|x, y| x.0.total_cmp(&y.0));
+            Some(c)
+        }
         Some(_) => return Err(bad(C, "`steps` must be a list of {iso, amount}")),
     };
-    steps.sort_by_key(|(iso, _)| *iso);
     s.denoise_refresh_active(true);
     if s.denoise.active.is_none() {
         return Err(bad(C, "AI Denoise needs a model: install one in Settings > AI Denoise"));
     }
-    let (mut ops, mut changed, mut skipped) = (Vec::new(), Vec::new(), json!({"switched": 0, "notRaw": 0, "noIso": 0, "lowIso": 0}));
+    let (mut ops, mut changed, mut skipped) = (Vec::new(), Vec::new(), json!({"notRaw": 0, "noIso": 0, "clean": 0}));
     let mut skip = |k: &str| {
         if let Some(n) = skipped.get_mut(k) {
             *n = json!(n.as_u64().unwrap_or(0) + 1);
@@ -702,33 +759,102 @@ fn by_iso(s: &mut Session, p: &Value) -> Result<Value> {
             skip("notRaw");
             continue;
         }
-        let Some(iso) = photo.meta.iso else {
+        let Some(d) = s.develop_of(id) else { continue };
+        let Some(mut a) = auto_amount(photo, &d) else {
             skip("noIso");
             continue;
         };
-        let Some(amount) = amount_for_iso(&steps, iso) else {
-            skip("lowIso");
+        if let Some(c) = &curve {
+            a.amount = amount_for(c, a.effective_iso);
+        }
+        if a.amount <= 0.0 {
+            skip("clean");
             continue;
-        };
-        let Some(d) = s.develop_of(id) else { continue };
-        // an Amount set without the switch (older photos, other apps' settings) counts as the user's choice too
-        if d.enhance.denoise_on.is_some() || d.enhance.denoise > 0.0 {
-            skip("switched");
+        }
+        changed.push(json!({"id": id.0, "iso": a.iso, "effectiveIso": a.effective_iso.round(), "sensor": a.sensor, "amount": a.amount}));
+        if d.enhance.denoise == a.amount && d.enhance.denoise_on == Some(true) {
             continue;
         }
         let mut d = (*d).clone();
-        d.enhance.denoise = amount;
+        d.enhance.denoise = a.amount;
         d.enhance.denoise_on = Some(true);
-        ops.extend(s.develop_op(id, d, "AI Denoise by ISO"));
-        changed.push(json!({"id": id.0, "iso": iso, "amount": amount}));
+        ops.extend(s.develop_op(id, d, "Auto AI Denoise"));
     }
     if !ops.is_empty() {
         s.end_interaction()?;
-        s.commit("AI Denoise by ISO", lightcraft_catalog::Op::Batch { ops })?;
-        let ids: Vec<PhotoId> = changed.iter().filter_map(|c| c["id"].as_u64()).map(PhotoId).collect();
-        s.denoise_enqueue(&ids, false, false);
+        s.commit("Auto AI Denoise", lightcraft_catalog::Op::Batch { ops })?;
     }
     Ok(json!({"changed": changed, "skipped": skipped}))
+}
+
+/// What `denoise.auto` would set for one photo, without changing it: `{amount, iso, effectiveIso, sensor}` or null.
+fn auto_query(s: &mut Session, p: &Value) -> Result<Value> {
+    const C: &str = "denoise.autoAmount";
+    let id = match super::photo_id(p, C)? {
+        Some(id) => id,
+        None => s.active().ok_or_else(|| bad(C, "select a raw photo"))?,
+    };
+    let photo = s.catalog.photo(id).ok_or_else(|| bad(C, "no such photo"))?;
+    let d = s.develop_of(id).ok_or_else(|| bad(C, "no such photo"))?;
+    Ok(auto_amount(photo, &d)
+        .map_or(Value::Null, |a| json!({"amount": a.amount, "iso": a.iso, "effectiveIso": a.effective_iso.round(), "sensor": a.sensor})))
+}
+
+/// Fork: `denoise.preview {id?, x, y, side?}` — the AI-denoised rectangle under the pointer, made in the background.
+fn preview(s: &mut Session, p: &Value) -> Result<Value> {
+    const C: &str = "denoise.preview";
+    let id = match super::photo_id(p, C)? {
+        Some(id) => id,
+        None => s.active().ok_or_else(|| bad(C, "select a raw photo"))?,
+    };
+    let coord = |k: &str| p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite() && (0.0..=1.0).contains(v));
+    let (Some(x), Some(y)) = (coord("x"), coord("y")) else {
+        return Err(bad(C, "`x` and `y` are where on the photo to look, each 0..1 of the photo as shown"));
+    };
+    let side = p.get("side").and_then(Value::as_u64).map_or(384, |v| v.clamp(32, 1024) as usize);
+    s.denoise_preview_request(id, x, y, side, None).map_err(|e| bad(C, e))
+}
+
+/// `denoise.previewStatus {path?, image?}`: how the preview is doing, and (when ready) the preview itself as one PNG
+/// (without AI Denoise on the left, with it on the right): written to `path`, or in the reply as base64 with `image`.
+fn preview_status(s: &mut Session, p: &Value) -> Result<Value> {
+    const C: &str = "denoise.previewStatus";
+    let mut v = s.denoise_preview_status();
+    let path = str_param(p, "path").map(str::trim).filter(|x| !x.is_empty());
+    if path.is_none() && !bool_or(p, "image", false) {
+        return Ok(v);
+    }
+    let Some(img) = s.denoise_preview_image() else { return Ok(v) };
+    let (w, h) = (img.before.width, img.before.height);
+    let mut both = lightcraft_raster::Rgba8 { width: 2 * w, height: h, data: vec![[0, 0, 0, 255]; 2 * w * h] };
+    for y in 0..h {
+        for x in 0..w {
+            if let (Some(b), Some(a)) = (img.before.data.get(y * w + x), img.after.data.get(y * img.after.width + x)) {
+                if let Some(d) = both.data.get_mut(y * 2 * w + x) {
+                    *d = *b;
+                }
+                if let Some(d) = both.data.get_mut(y * 2 * w + w + x) {
+                    *d = *a;
+                }
+            }
+        }
+    }
+    let png = lightcraft_codecs::encode_png(&lightcraft_codecs::EncodeImage::rgba8(&both), &lightcraft_codecs::EncodeMeta::default())
+        .map_err(|e| crate::EngineError::Other(format!("PNG: {e}")))?;
+    match path {
+        Some(path) => {
+            s.check_write_target(path).map_err(|e| bad(C, e))?;
+            crate::export::write_file(path, &png).map_err(crate::EngineError::Other)?;
+            v["path"] = json!(path);
+        }
+        None => v["png"] = json!(craft_mime::transfer::base64(&png)),
+    }
+    Ok(v)
+}
+
+fn preview_clear(s: &mut Session, _: &Value) -> Result<Value> {
+    s.denoise_preview_clear();
+    Ok(json!({"cleared": true}))
 }
 
 fn cancel(s: &mut Session, p: &Value) -> Result<Value> {
@@ -772,25 +898,29 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(query "denoise.models.test", "Test Denoise Model", [], None, "{id} → {ok, result} — load an installed model and check it gives sensible pictures; needs the denoise runtime", always, test),
         cmd!(query "denoise.models.remove", "Remove Denoise Model", [], None, "{id} → {removed, model} — delete an installed model (its cached pictures stay until they are evicted)", always, remove),
         cmd!(query "denoise.models.select", "Choose Denoise Model", [], None, "{id: installed model | null} → {model} — null uses the built-in denoiser", always, select),
-        cmd!(query "denoise.settings", "Denoise Settings", [], None, "{auto?: bool, cacheGb?: 1..10000, threads?: 1..64 | null, runOn?: auto | gpu | cpu} → the settings — `auto`: make the picture of the photos being looked at that have a Denoise amount; `cacheGb`: how much the cached pictures may take; `threads`: most tiles run at once; `runOn`: where the model runs — `auto` (the default) the graphics card where it is faster than the processor (both timed on this computer when the card is set up), `gpu` the card whenever it can run the model, `cpu` the processor. Setting `runOn` also lets the card be tried again after a set-up that failed or closed LightCraft", always, settings),
+        cmd!(query "denoise.settings", "Denoise Settings", [], None, "{auto?: bool, cacheGb?: 1..10000, threads?: 1..64 | null, runOn?: auto | gpu | cpu} → the settings — `auto`: make the picture of the photos being looked at that have a Denoise amount (off unless set: the hover preview and the export do without); `cacheGb`: how much the cached pictures may take; `threads`: most tiles run at once; `runOn`: where the model runs — `auto` (the default) the graphics card where it is faster than the processor (both timed on this computer when the card is set up), `gpu` the card whenever it can run the model, `cpu` the processor. Setting `runOn` also lets the card be tried again after a set-up that failed or closed LightCraft", always, settings),
         cmd!(
             "denoise.toggle",
             "AI Denoise",
             [],
             None,
-            "{id?: photoId, enabled?: bool} → {id, enabled, amount} — turn AI Denoise on (50% initially) or off for one raw photo, independent of selection and Auto Sync; uses the built-in denoiser when no model is chosen",
+            "{id?: photoId, enabled?: bool} → {id, enabled, amount} — turn AI Denoise on or off for one raw photo; the first time it is turned on its Amount is the one `denoise.autoAmount` gives (at least 10; 50 without an ISO). Nothing is made in the background: `denoise.preview` shows a spot, the export applies it, independent of selection and Auto Sync; uses the built-in denoiser when no model is chosen",
             always,
             toggle
         ),
         cmd!(
-            "denoise.byIso",
-            "AI Denoise by ISO",
+            "denoise.auto",
+            "Auto AI Denoise Selected Photos",
             ["Photo"],
             None,
-            "{ids?: [photoId] (default: the selection), steps?: [{iso, amount: 0..100}] (default: from ISO 800 25, 1600 40, 3200 50, 6400 60)} → {changed: [{id, iso, amount}], skipped: {switched, notRaw, noIso, lowIso}} — turn AI Denoise on for many raw photos at once with an amount by their ISO, as one undo step; photos whose Denoise was already switched on or off, or that have an Amount, keep theirs; their denoised pictures are made in the background",
+            "{ids?: [photoId] (default: the selection), id?: photoId, steps?: [{iso, amount: 0..100}] (default: ISO 200 0, 400 12, 800 25, 1600 40, 3200 50, 6400 60, 12800 68, 25600 75, by the ISO an APS-C sensor would need)} → {changed: [{id, iso, effectiveIso, sensor, amount}], skipped: {notRaw, noIso, clean}} — switch AI Denoise on for raw photos with an Amount chosen by their camera's sensor, ISO and Exposure slider, as one undo step; photos too clean to need it are left as they are. Nothing is denoised in the background: hover the photo to preview, the export applies it",
             always,
-            by_iso
+            auto
         ),
+        cmd!(query "denoise.autoAmount", "Automatic AI Denoise Amount", [], None, "{id?} → {amount, iso, effectiveIso, sensor} | null — what `denoise.auto` would set for the photo, without changing it", always, auto_query),
+        cmd!(query "denoise.preview", "Preview AI Denoise", [], None, "{id?: photoId (default: the active photo), x: 0..1, y: 0..1, side?: 32..1024 (default 384)} → {state, serial, window, full} — denoise only the square of the full-size photo centred on (x, y) of the photo as shown, the way an export does, and develop it with the photo's other settings, in the background; `denoise.previewStatus` says when it is ready. The photo's AI Denoise must be on", always, preview),
+        cmd!(query "denoise.previewStatus", "AI Denoise Preview Status", [], None, "{path?, image?: false} → {state: idle | preparing | running | ready | failed, reason?, photo?, serial?, seconds?, size?, path?, png?} — how the newest `denoise.preview` is doing, and its picture once one is made (without AI Denoise left, with it right) written to `path` or, with `image`, as base64 PNG; `preparing` decodes the photo once (a few seconds), later squares of it take a fraction of a second on a graphics card", always, preview_status),
+        cmd!(query "denoise.previewClear", "Clear AI Denoise Preview", [], None, "{} → {cleared} — stop the preview's work and forget what it showed", always, preview_clear),
         cmd!(query "denoise.queue", "Denoise Photos", [], None, "{ids?: [photoId], scope?: selected | visible | withAmount, retry?: false} → {added, …status} — make the denoised pictures of raw photos that have none, in the background. `retry` tries photos that failed before", always, queue),
         cmd!(query "denoise.cancel", "Cancel Denoise", [], None, "{id?, all?} → {cancelled} — stop the photo being made and/or forget the ones waiting (all of them when `id` is omitted)", always, cancel),
         cmd!(query "denoise.status", "Denoise Status", [], None, "{id?} → {enabled, model, runtime, productsDir, queued, running: {photo, done, total, seconds} | null, ready, made, auto, runOn, device: {kind: gpu | cpu | pending | none, adapter?, reason?, cardMs?, cpuMs?, fellBack?, remote?: {address, state: pending | unavailable | used | idle | slower | given up, device?, remoteMs?, localMs?, reason?, failures?, lastError?}}, cache: {files, bytes, limitBytes}, generation, photo?: {state: notApplicable | ready | queued | running | failed | idle, …}}", always, status),

@@ -122,6 +122,8 @@ pub(crate) struct State {
     pub(super) made: u64,
     /// AI Denoise's row in the activity stack, while a photo is being made or waits its turn.
     pub(super) task: Option<crate::activity::TaskGuard>,
+    /// Fork: the hover preview (`denoise.preview`).
+    pub(crate) preview: super::preview::Preview,
 }
 
 impl Default for State {
@@ -143,6 +145,7 @@ impl Default for State {
             generation: 0,
             made: 0,
             task: None,
+            preview: super::preview::Preview::default(),
         }
     }
 }

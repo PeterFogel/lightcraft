@@ -103,6 +103,8 @@ pub struct UiState {
     pub open_flyouts: Vec<String>,
     /// Solo Mode (`view.soloSections`): opening one Edit section closes the others.
     pub single_panel: bool,
+    /// Fork: resting the pointer on a photo whose AI Denoise is on shows that spot denoised beside it.
+    pub denoise_hover: bool,
     pub show_clipping: bool,
     /// Focus peaking (`view.focusPeaking`): the sharp edges of the photo painted over it in Detail
     /// and Survey, in `peaking_color`; a higher `peaking_sensitivity` (0..100) marks softer edges.
@@ -588,6 +590,7 @@ impl Default for UiState {
             open_sections: vec!["light".into()],
             open_flyouts: vec![],
             single_panel: false,
+            denoise_hover: true,
             show_clipping: false,
             focus_peaking: false,
             peaking_color: lightcraft_engine::pipeline::visualize::PEAKING_COLOR,

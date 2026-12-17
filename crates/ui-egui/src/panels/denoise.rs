@@ -16,6 +16,9 @@ use crate::LightcraftApp;
 use crate::theme::Tokens;
 use crate::widgets::register;
 
+/// Fork: the preview beside the pointer.
+pub mod hover;
+
 /// How long a read of the model list is reused (it is a few small files, but not for every frame).
 const REFRESH_SECS: f64 = 1.5;
 /// Cache limits offered (GB).
@@ -37,6 +40,8 @@ pub struct Ui {
     list: Option<(u64, f64, Value)>,
     /// Why the last file picked with Install from file… was refused, shown under the button.
     rejected: Option<String>,
+    /// Fork: the AI Denoise preview beside the pointer.
+    pub hover: hover::Hover,
 }
 
 /// Called every frame: keeps the engine's denoise work going and asks for a redraw when a photo's picture appears (the
@@ -141,16 +146,42 @@ fn watch_downloads(app: &mut LightcraftApp, ctx: &egui::Context) {
     ctx.request_repaint_after(std::time::Duration::from_millis(120));
 }
 
-/// Per-photo AI Denoise switch.
+/// Per-photo AI Denoise switch, with Auto beside it (fork): the Amount for the photo's camera, sensor and ISO.
 pub fn detail_toggle(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, on: bool, applicable: bool) {
     let mut enabled = on;
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 6, bottom: 2 }).show(ui, |ui| {
-        let r = ui.add_enabled(applicable, egui::Checkbox::new(&mut enabled, crate::i18n::tr("AI Denoise")));
-        register(ui, "denoise:enabled", r.rect);
-        if r.changed() {
-            let _ = app.run("denoise.toggle", json!({"id": id.0, "enabled": enabled}));
-        }
+        ui.horizontal(|ui| {
+            let r = ui.add_enabled(applicable, egui::Checkbox::new(&mut enabled, crate::i18n::tr("AI Denoise")));
+            register(ui, "denoise:enabled", r.rect);
+            if r.changed() {
+                let _ = app.run("denoise.toggle", json!({"id": id.0, "enabled": enabled}));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let r = ui
+                    .add_enabled(applicable, egui::Button::new(crate::i18n::tr("Auto")).small())
+                    .on_hover_text(crate::i18n::tr("Choose the amount from the camera, its sensor and the ISO"));
+                register(ui, "denoise:auto", r.rect);
+                if r.clicked() {
+                    auto_one(app, ui.ctx(), id);
+                }
+            });
+        });
     });
+}
+
+/// Auto on one photo: says so when the photo is too clean to need it.
+fn auto_one(app: &mut LightcraftApp, ctx: &egui::Context, id: PhotoId) {
+    match app.run("denoise.auto", json!({"ids": [id.0]})) {
+        Ok(v) if v["changed"].as_array().is_some_and(|c| !c.is_empty()) => {}
+        Ok(v) if v["skipped"]["clean"].as_u64().unwrap_or(0) > 0 => {
+            app.toast(ctx, tr("This photo has so little noise that AI Denoise is not needed"));
+        }
+        Ok(v) if v["skipped"]["noIso"].as_u64().unwrap_or(0) > 0 => {
+            app.toast(ctx, tr("This photo does not say its ISO, so Auto cannot choose an amount"));
+        }
+        Ok(_) => {}
+        Err(e) => app.toast(ctx, e),
+    }
 }
 
 /// The bar under the Denoise slider while a photo's picture is made: at most 240 px wide, and
@@ -170,7 +201,9 @@ pub(crate) fn settings_bar(ui: &mut egui::Ui, done: u64, total: u64, text: Strin
     crate::progress::Progress::new(crate::progress::fraction_of(done, total)).label(text).width(380.0).widget("denoise:settingsProgress").show(ui)
 }
 
-/// The line under the Denoise slider for the photo `id`, whose Amount is `amount`.
+/// The line under the Denoise slider for the photo `id`, whose Amount is `amount`. Fork: nothing is made in the
+/// background; the line says where the result shows (beside the pointer, and in the export), offers the whole photo
+/// now, and the switch for the preview.
 pub fn detail_status(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, amount: f64) {
     let t = Tokens::get(ui.ctx());
     let state = app.session.denoise_photo_state(id);
@@ -179,27 +212,38 @@ pub fn detail_status(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, am
         ui.add(egui::Label::new(RichText::new(crate::i18n::tr(text)).size(11.0).color(color)).wrap());
     };
     match state {
-        PhotoState::NotApplicable | PhotoState::Ready => {}
+        PhotoState::NotApplicable => {
+            egui::Frame::NONE.inner_margin(pad).show(ui, |ui| note(ui, "AI Denoise works on raw photos.", t.text_dim));
+        }
+        PhotoState::Ready if amount > 0.0 => {
+            egui::Frame::NONE
+                .inner_margin(pad)
+                .show(ui, |ui| note(ui, "The whole photo is denoised: the view shows it as it will export.", t.text_dim));
+        }
+        PhotoState::Ready => {}
         PhotoState::Idle => {
-            if amount > 0.0 && app.session.denoise_auto() {
-                // the pump has not met this photo yet: let it come round soon instead of waiting out its pause
-                let now = app.tick_now();
-                app.caches.denoise.next_pump = app.caches.denoise.next_pump.min(now + 0.05);
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
+            if amount > 0.0 {
+                let previews = app.session.denoise_preview_supported(id);
                 egui::Frame::NONE.inner_margin(pad).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        crate::progress::spinner(ui, 12.0);
-                        note(ui, "Waiting to start…", t.text_dim);
-                    })
-                });
-            } else if amount > 0.0 {
-                egui::Frame::NONE.inner_margin(pad).show(ui, |ui| {
-                    note(ui, "Its denoised picture is not made yet, and pictures are not made on their own (Settings, AI Denoise).", t.text_dim);
+                    let text = if previews {
+                        "Applied when you export. Rest the pointer on the photo to see that spot denoised."
+                    } else {
+                        "Applied when you export. To see it now, denoise the whole photo."
+                    };
+                    note(ui, text, t.text_dim);
                     ui.add_space(2.0);
-                    let r = ui.small_button(crate::i18n::tr("Make it now"));
-                    register(ui, "denoise:make", r.rect);
-                    if r.clicked() {
-                        let _ = app.run("denoise.queue", json!({"ids": [id.0]}));
+                    ui.horizontal(|ui| {
+                        let r = ui.small_button(crate::i18n::tr("Denoise Whole Photo Now"));
+                        register(ui, "denoise:make", r.rect);
+                        if r.clicked() {
+                            let _ = app.run("denoise.queue", json!({"ids": [id.0]}));
+                        }
+                    });
+                    if previews {
+                        let mut hover = app.ui.denoise_hover;
+                        if crate::dialogs::settings::check(ui, "denoise:hover", &mut hover, "Preview beside the pointer") {
+                            app.ui.denoise_hover = hover;
+                        }
                     }
                 });
             }
@@ -217,6 +261,11 @@ pub fn detail_status(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, am
         PhotoState::Running { done, total } => {
             egui::Frame::NONE.inner_margin(pad).show(ui, |ui| {
                 detail_bar(ui, done as u64, total as u64);
+                let r = ui.small_button(tr("Stop"));
+                register(ui, "denoise:stop", r.rect);
+                if r.clicked() {
+                    let _ = app.run("denoise.cancel", json!({"id": id.0}));
+                }
             });
         }
         PhotoState::Failed { why, unsupported } => {
@@ -238,7 +287,7 @@ pub fn detail_status(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, am
 /// The Settings ▸ Denoise tab.
 pub fn settings_tab(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let list = models(app, ui.ctx());
-    heading(ui, t, "AI Denoise");
+    heading(ui, t, "AI Denoise Model");
     if list["dir"].is_null() {
         hint(ui, t, "This build has nowhere to keep your own denoise models, so it cannot use one. (The desktop app has.)");
         return;
@@ -246,8 +295,9 @@ pub fn settings_tab(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
     hint(
         ui,
         t,
-        "Cleans noise out of raw photos before the picture is built: the AI Denoise Amount slider under Detail sets how much of it you see. \
-         Your files are never changed and no extra files are made in your library: the cleaned picture is cached data that is made again when needed.",
+        "Which model AI Denoise uses, and where it runs. You switch AI Denoise on and set its amount under Edit, Detail. \
+         Nothing is denoised while you browse and edit: resting the pointer on a photo shows that spot denoised, and the export denoises the whole photo. \
+         Your files are never changed.",
     );
     let runtime = list["runtime"].as_bool() == Some(true);
     if list["model"].is_null() {
@@ -304,7 +354,8 @@ pub fn settings_tab(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
     if all.iter().all(|m| m["selected"] != true) && all.iter().any(|m| m["installed"] == true) {
         hint(ui, t, "The built-in denoiser is in use: press Use on a model to use that instead.");
     }
-    let is_linear_rgb = all.iter().any(|m| m["selected"] == true && m["domain"] == "linearRgb");
+    // fork: with a Bayer model in use, an installed linear-RGB model denoises the X-Trans raws
+    let is_linear_rgb = all.iter().any(|m| (m["selected"] == true || m["installed"] == true) && m["domain"] == "linearRgb");
     if is_linear_rgb {
         hint(
             ui,
@@ -367,31 +418,20 @@ fn speed_section(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, list: &
     }
 }
 
-/// Whether photos are made as they are looked at, and the progress of what is being made.
-fn photos_section(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, list: &Value, status: &Value) {
-    heading(ui, t, "Photos");
-    let mut auto = list["auto"].as_bool().unwrap_or(true);
-    if check(ui, "settings.denoiseAuto", &mut auto, "Make the denoised picture of the photos I am looking at") {
-        let _ = app.run("denoise.settings", json!({"auto": auto}));
-        app.caches.denoise.epoch += 1;
-    }
-    hint(ui, t, "Only photos whose AI Denoise amount is above 0 are made. Exports always make theirs if it is missing.");
+/// What is being made now (an export, or Denoise Whole Photo Now), with Stop. Fork: no switch to make pictures while
+/// photos are looked at, and no "denoise them all": the export makes what it needs.
+fn photos_section(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, _list: &Value, status: &Value) {
     let (running, queued) = (app.caches.denoise.running, app.caches.denoise.queued);
+    if running.is_none() && queued == 0 {
+        return;
+    }
+    heading(ui, t, "Photos");
     progress_line(app, ui, t, status, running, queued);
-    ui.horizontal(|ui| {
-        let r = ui.button(tr("Denoise all photos with an Amount"));
-        register(ui, "denoise:queueAll", r.rect);
-        if r.clicked() {
-            let _ = app.run("denoise.queue", json!({"scope": "withAmount"}));
-        }
-        if running.is_some() || queued > 0 {
-            let r = ui.button(tr("Stop"));
-            register(ui, "denoise:stop", r.rect);
-            if r.clicked() {
-                let _ = app.run("denoise.cancel", json!({}));
-            }
-        }
-    });
+    let r = ui.button(tr("Stop"));
+    register(ui, "denoise:stop", r.rect);
+    if r.clicked() {
+        let _ = app.run("denoise.cancel", json!({}));
+    }
 }
 
 /// "Denoising {photo}: {done} of {total} tiles", and how many photos wait.

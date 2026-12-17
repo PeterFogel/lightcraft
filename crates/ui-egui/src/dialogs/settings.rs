@@ -54,7 +54,7 @@ pub const TABS: &[(&str, &str)] = &[
     ("interface", "Interface"),
     ("slideshow", "Slideshow"),
     ("faces", "Faces"),
-    ("denoise", "AI Denoise"),
+    ("denoise", "AI Denoise Model"),
     ("aidefringe", "AI Defringe"),
 ];
 

@@ -269,7 +269,7 @@ const LAYOUT: &[(&str, &[&str])] = &[
             "develop.matchExposure",
             "@My Style",
             "@Color & Retouch",
-            "denoise.byIso",
+            "denoise.auto",
             "@Color Cast",
             "develop.updateProcess",
             "dialog.createPreset",

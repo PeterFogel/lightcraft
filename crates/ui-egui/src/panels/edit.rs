@@ -334,27 +334,34 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         for c in ["detail.sharpenAmount", "detail.sharpenRadius", "detail.sharpenDetail", "detail.sharpenMasking"] {
             control(app, ui, d, c, c == "detail.sharpenAmount" || d.detail.sharpen_amount > 0.0);
         }
-        // AI Denoise is its own tool, apart from the manual noise reduction sliders below it
-        sub_title(ui, crate::i18n::tr("AI Denoise"));
-        // AI Denoise: how much of the photo's cleaned picture to mix in (raw files only), and what that picture is doing
+        // Fork: noise in one place. AI Denoise first (on, its Amount, Auto by camera and ISO, and where it shows: the
+        // spot under the pointer now, the whole photo at export), the manual sliders folded away under it.
+        sub_title(ui, crate::i18n::tr("Noise Reduction"));
         let applicable = !matches!(app.session.denoise_photo_state(id), lightcraft_engine::denoise::PhotoState::NotApplicable);
         let on = d.enhance.denoise_enabled();
         super::denoise::detail_toggle(app, ui, id, on, applicable);
         control(app, ui, d, "enhance.denoise", applicable && on);
         super::denoise::detail_status(app, ui, id, if on { d.enhance.denoise } else { 0.0 });
-        sub_title(ui, crate::i18n::tr("Noise Reduction"));
-        for c in ["detail.nrLuminance", "detail.nrDetail", "detail.nrContrast", "detail.nrColor", "detail.nrColorDetail", "detail.nrColorSmoothness"]
-        {
-            control(app, ui, d, c, true);
+        ui.add_space(4.0);
+        let open = app.ui.flyout_open("manualNoise");
+        if flyout_row(ui, "manualNoise", crate::i18n::tr("Manual Noise Reduction"), Icon::Sliders, open).clicked() {
+            app.ui.toggle_flyout("manualNoise");
         }
-        // single outlier photosites, replaced in the raw mosaic (#1345): raws only
-        if app.session.catalog.photo(id).is_some_and(|p| p.develops_raw()) {
-            egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 4, bottom: 0 }).show(ui, |ui| {
-                let mut on = d.detail.nr_outliers;
-                if crate::dialogs::settings::check(ui, "detail.nrOutliers", &mut on, "Remove Hot Pixels") {
-                    let _ = app.run("develop.merge", json!({"settings": {"detail": {"nr_outliers": on}}, "label": "Remove Hot Pixels"}));
-                }
-            });
+        if open {
+            for c in
+                ["detail.nrLuminance", "detail.nrDetail", "detail.nrContrast", "detail.nrColor", "detail.nrColorDetail", "detail.nrColorSmoothness"]
+            {
+                control(app, ui, d, c, true);
+            }
+            // single outlier photosites, replaced in the raw mosaic (#1345): raws only
+            if app.session.catalog.photo(id).is_some_and(|p| p.develops_raw()) {
+                egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 4, bottom: 0 }).show(ui, |ui| {
+                    let mut on = d.detail.nr_outliers;
+                    if crate::dialogs::settings::check(ui, "detail.nrOutliers", &mut on, "Remove Hot Pixels") {
+                        let _ = app.run("develop.merge", json!({"settings": {"detail": {"nr_outliers": on}}, "label": "Remove Hot Pixels"}));
+                    }
+                });
+            }
         }
         ui.add_space(8.0);
     });

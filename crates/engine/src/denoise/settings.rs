@@ -27,7 +27,10 @@ pub(crate) struct Settings {
     /// The installed model in use; `None`: denoise is off.
     pub model: Option<String>,
     /// Photos with a Denoise amount above 0 that are being looked at (active, selected) get their picture made without
-    /// being asked (`None`: yes).
+    /// being asked (`None`: no). Fork: off unless asked for, so looking at photos never waits on denoising; the hover
+    /// preview shows the result and the export makes it. Kept under a new name, so a choice made before the preview
+    /// existed does not bring the background work back.
+    #[serde(rename = "makeWhileViewing")]
     pub auto: Option<bool>,
     /// Cache size limit (GB; `None`: [`DEFAULT_CACHE_GB`]).
     pub cache_gb: Option<u32>,
@@ -41,7 +44,7 @@ pub(crate) struct Settings {
 
 impl Settings {
     pub fn auto(&self) -> bool {
-        self.auto.unwrap_or(true)
+        self.auto.unwrap_or(false)
     }
 
     pub fn run_on(&self) -> RunOn {

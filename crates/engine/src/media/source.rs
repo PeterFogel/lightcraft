@@ -151,6 +151,15 @@ impl Twin {
     }
 }
 
+/// How much of the denoised picture a render mixes in for a Denoise `amount` (0 to 1).
+///
+/// Fork: the noise left is (1 - mix) of the plain picture's, so a straight mix left more than half of it at 50. Shape
+/// the slider so 50 leaves about 3 % (close to what other apps do at their default) and low values still give fine
+/// control: mix = 1 - (1 - amount)^5.
+pub fn denoise_mix(amount: f32) -> f32 {
+    1.0 - (1.0 - amount.clamp(0.0, 1.0)).powi(5)
+}
+
 /// Pixels and the source interpretation learned while decoding; they must be cached together.
 #[derive(Clone)]
 pub struct DecodedSource {
@@ -191,10 +200,7 @@ impl DecodedSource {
     /// reused until the amount changes.
     pub fn image_for(&self, amount: f32) -> Arc<Rgb32f> {
         let Some(twin) = &self.denoised else { return self.image.clone() };
-        // Fork: the noise left is (1 - mix) of the plain picture's, so a straight mix left more than half of it at 50.
-        // Shape the slider so 50 leaves about 3 % (close to what other apps do at their default) and low values still
-        // give fine control: mix = 1 - (1 - amount)^5.
-        let amount = 1.0 - (1.0 - amount.clamp(0.0, 1.0)).powi(5);
+        let amount = denoise_mix(amount);
         if amount.is_nan() || amount <= 0.0 || twin.image.width != self.image.width || twin.image.height != self.image.height {
             return self.image.clone();
         }

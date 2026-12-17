@@ -401,6 +401,10 @@ impl Headless {
             || self.app.import.is_some()
             || self.app.export.is_some()
             || self.app.session.denoise_busy()
+            || matches!(
+                self.app.session.denoise_preview_phase(),
+                lightcraft_engine::denoise::PreviewPhase::Preparing | lightcraft_engine::denoise::PreviewPhase::Running
+            )
             || self.app.survey_motion.moving(self.time)
             || !self.app.tasks.is_empty()
             || !self.app.synthetic.is_empty()

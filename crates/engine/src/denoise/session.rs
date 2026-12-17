@@ -258,7 +258,7 @@ impl Session {
             .collect()
     }
 
-    fn denoise_job_spec(&self, p: &Photo, parallel: usize) -> Option<JobSpec> {
+    pub(super) fn denoise_job_spec(&self, p: &Photo, parallel: usize) -> Option<JobSpec> {
         let Source::File { path } = &p.source else { return None };
         let (spec, _) = self.denoise_spec(p)?;
         let active = self.denoise_active_for(p)?;

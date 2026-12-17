@@ -82,6 +82,56 @@ fn load_bytes_now(
     allow_reduced: bool,
     with: RawDecode<'_>,
 ) -> Result<(Rgb32f, Option<Rgb32f>, SourceInfo, bool), String> {
+    load_bytes_keeping(bytes, max_edge, denoise, allow_reduced, with, None)
+}
+
+/// Fork: how a raw's camera RGB was made into its source picture, kept so a piece of camera RGB made some other way
+/// (the AI-denoised rectangle under the pointer, [`crate::denoise::preview`]) can be made into the same picture's
+/// pixels later, without decoding the file again.
+pub(crate) struct Finisher {
+    wb: [f32; 3],
+    matrix: lightcraft_color::Mat3,
+    gain: f32,
+    tables: Option<lightcraft_raw::profile::ProfileTables>,
+    look: Option<crate::camera_preview::CameraLook>,
+    /// The raw's orientation (the source picture is upright).
+    pub orientation: Orientation,
+    /// The default crop inside the active area: camera RGB of the active area at `(x, y)` is pixel `(x - crop.x, y - crop.y)`
+    /// of the picture before it is turned upright.
+    pub crop: lightcraft_raw::Rect,
+    /// Whether a rectangle of camera RGB can be finished alone: no `OpcodeList3` and square pixels.
+    pub local: bool,
+}
+
+impl Finisher {
+    /// Rebuild clipped highlights and apply the colour model to camera RGB cut from the plain development (unbinned,
+    /// as an export's denoised twin is), in place; it is still the sensor's way up.
+    pub(crate) fn develop(&self, img: &mut Rgb32f) {
+        let hue_sat = self.look.as_ref().and_then(|p| p.hue_sat.as_ref()).and_then(crate::camera_preview::HueSat::new);
+        let colour = CameraColourModel { wb: self.wb, matrix: self.matrix, gain: self.gain, tables: self.tables.as_ref(), hue_sat: hue_sat.as_ref() };
+        colour.rebuild_highlights(img);
+        colour.apply(img);
+    }
+}
+
+/// Fork: [`load_bytes`] of a raw at full size, keeping its [`Finisher`]. `None` for the finisher when the file is not a raw
+/// developed from its sensor data.
+pub(crate) fn load_full_keeping(bytes: &[u8], with: RawDecode<'_>) -> Result<(Rgb32f, SourceInfo, Option<Finisher>), String> {
+    let mut keep = None;
+    rayon::scope(|_| {
+        load_bytes_keeping(std::borrow::Cow::Borrowed(bytes), usize::MAX, None, false, with, Some(&mut keep))
+            .map(|(img, _, info, _)| (img, info, keep.take()))
+    })
+}
+
+fn load_bytes_keeping(
+    bytes: std::borrow::Cow<'_, [u8]>,
+    max_edge: usize,
+    denoise: Option<&DenoiseSpec>,
+    allow_reduced: bool,
+    with: RawDecode<'_>,
+    keep: Option<&mut Option<Finisher>>,
+) -> Result<(Rgb32f, Option<Rgb32f>, SourceInfo, bool), String> {
     let dcp = with.dcp;
     if lightcraft_raw::probe(&bytes).is_some() {
         // a thumbnail (`allow_reduced`, never an export) of a DNG that keeps smaller copies of its raw image
@@ -206,6 +256,22 @@ fn load_bytes_now(
             tables: tables.as_ref(),
             hue_sat: hue_sat.as_ref(),
         };
+        if let Some(keep) = keep
+            && !used_reduced
+            && !use_twin_mask
+        {
+            let a = raw.active_area;
+            *keep = Some(Finisher {
+                wb: t.wb,
+                matrix: camera_look.as_ref().map(|p| p.matrix.mul(&t.matrix)).unwrap_or(t.matrix),
+                gain: 2f32.powf(t.baseline_exposure as f32),
+                tables: tables.clone(),
+                look: camera_look.clone(),
+                orientation: raw.orientation,
+                crop: raw.develop_crop(a.width, a.height),
+                local: raw.opcodes.list3.is_empty() && raw.pixel_aspect == 1.0,
+            });
+        }
         // camera RGB → what the pipeline takes: clipped highlights rebuilt, white balance and the colour model applied,
         // fitted to `max_edge` and upright (the same for the plain and the denoised picture)
         // Unbinned denoised twins are already RGB (the product's cell-protected representation). The

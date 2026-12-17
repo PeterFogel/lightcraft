@@ -372,6 +372,17 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     if !matches!(right, RightPanel::Crop | RightPanel::Masking | RightPanel::Remove | RightPanel::RedEye) {
         general_cursor(app, ui, &resp, img_rect, main_area);
     }
+    // fork: resting the pointer on the photo shows that spot with AI Denoise beside it (the Edit panel, plain view)
+    let hover_allowed = right == RightPanel::Edit
+        && app.ui.tool.is_empty()
+        && !navigating
+        && !interacting
+        && !split
+        && !split_view
+        && !show_before
+        && hover_key.is_none()
+        && !jpeg_showing;
+    super::denoise::hover::show(app, ui, &resp, id, img_rect, canvas, hover_allowed);
     if !navigating {
         let tv = ToolView { right, map: &map, frame: &frame, d: &d, id, split, native, aspect };
         tool_interaction(app, ui, &resp, &tv, &Views { img_rect, target_rect, before_img, before_target, areas: &areas, main_area, canvas });

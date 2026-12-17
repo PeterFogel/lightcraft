@@ -418,6 +418,148 @@ pub fn denoise_linear_rgb(
     Ok(Rgb32f { width, height, data: acc })
 }
 
+/// A rectangle of a picture, in its pixels: `(x, y, width, height)`.
+pub type Rect = (usize, usize, usize, usize);
+
+/// [`denoise_linear_rgb`] for one rectangle of the picture only: the tiles of the whole picture's grid that touch `rect`
+/// run, and are scale-matched and blended exactly as the whole run does them, so every pixel of the answer is the pixel
+/// the whole run gives (a hover preview then shows what an export will). The answer is `rect`'s pixels (clamped into
+/// the picture), and where it sits.
+pub fn denoise_linear_rgb_region(
+    image: &Rgb32f,
+    clip_from: Option<&[f32]>,
+    runner: &dyn TileRunner,
+    p: &Params,
+    ctl: &Control<'_>,
+    rect: Rect,
+) -> Result<(Rgb32f, Rect), Error> {
+    let (width, height) = (image.width, image.height);
+    let pixels = width
+        .checked_mul(height)
+        .filter(|&n| n > 0 && n <= MAX_PIXELS)
+        .ok_or_else(|| Error::Input("the picture has no size, or is too large".into()))?;
+    if image.data.len() != pixels {
+        return Err(Error::Input("the image does not have width × height samples".into()));
+    }
+    if clip_from.is_some_and(|field| field.len() != pixels) {
+        return Err(Error::Input("the clip map does not have one value per pixel".into()));
+    }
+    if !(16..=2048).contains(&p.tile) || p.overlap >= p.tile.div_ceil(2) {
+        return Err(Error::Input("the tile size and overlap do not fit".into()));
+    }
+    if let Gain::MatchMean { nominal, max_deviation } = p.gain
+        && !(nominal.is_finite() && (1e-6..=1e12).contains(&nominal.abs()) && max_deviation.is_finite() && (0.0..=0.5).contains(&max_deviation))
+    {
+        return Err(Error::Input("the model gain is not finite or within its supported range".into()));
+    }
+    if p.clip.is_some_and(|v| !v.is_finite() || v <= 0.0) {
+        return Err(Error::Input("the highlight clip must be finite and positive".into()));
+    }
+    // the rectangle, clamped into the picture
+    let rx = rect.0.min(width - 1);
+    let ry = rect.1.min(height - 1);
+    let rect = (rx, ry, rect.2.clamp(1, width - rx), rect.3.clamp(1, height - ry));
+    let (sx, sy) = (starts(width, p.tile, p.overlap), starts(height, p.tile, p.overlap));
+    let (cols, rows) = (sx.len(), sy.len());
+    if cols == 0 || rows == 0 {
+        return Err(Error::Input("the picture needs too many tiles".into()));
+    }
+    let touches = |start: usize, from: usize, len: usize| start < from + len && start + p.tile > from;
+    let picked_x: Vec<usize> = (0..cols).filter(|&i| sx.get(i).is_some_and(|&x0| touches(x0, rect.0, rect.2))).collect();
+    let picked_y: Vec<usize> = (0..rows).filter(|&j| sy.get(j).is_some_and(|&y0| touches(y0, rect.1, rect.3))).collect();
+    let (sx_ref, picked_x_ref) = (&sx, &picked_x);
+    let tiles: Vec<(usize, usize, bool, bool, bool, bool)> = picked_y
+        .iter()
+        .filter_map(|&j| sy.get(j).map(|&y0| (j, y0)))
+        .flat_map(|(j, y0)| picked_x_ref.iter().filter_map(move |&i| sx_ref.get(i).map(|&x0| (x0, y0, i > 0, i + 1 < cols, j > 0, j + 1 < rows))))
+        .collect();
+    let total = tiles.len();
+    let (cw, ch) = (rect.2, rect.3);
+    let mut acc = allocate(cw * ch, [0f32; 3])?;
+    let mut wsum = allocate(cw * ch, 0f32)?;
+    let outs: Vec<Result<Vec<f32>, Error>> = tiles
+        .par_iter()
+        .with_max_len(1)
+        .map(|&(x0, y0, bx, ax, by, ay)| {
+            if ctl.cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Err(Error::Cancelled);
+            }
+            let mut input = allocate(3 * p.tile * p.tile, 0f32)?;
+            if !pack_tile_linear_rgb(image, x0 as isize, y0 as isize, p.tile, &mut input) {
+                return Err(Error::Input("a tile could not be packed".into()));
+            }
+            if input.iter().any(|v| !v.is_finite()) {
+                return Err(Error::Input("the image has samples that are not finite".into()));
+            }
+            let clip_tile = match clip_from {
+                Some(field) => {
+                    let mut map = allocate(p.tile.saturating_mul(p.tile), 0f32)?;
+                    if !pack_tile_field(field, width, height, x0 as isize, y0 as isize, p.tile, &mut map) {
+                        return Err(Error::Input("a tile of the clip map could not be packed".into()));
+                    }
+                    Some(map)
+                }
+                None => None,
+            };
+            let mut out = runner.run(&input)?;
+            if out.len() != 3 * p.tile * p.tile || out.iter().any(|v| !v.is_finite()) {
+                return Err(Error::Model("the model gave a tile of the wrong size or with numbers that are not finite".into()));
+            }
+            finish_tile_linear_rgb(&input, clip_tile.as_deref(), &mut out, p, (bx, ax, by, ay));
+            if out.iter().any(|v| !v.is_finite()) {
+                return Err(Error::Model("numbers that are not finite after scale matching or highlight protection".into()));
+            }
+            Ok(out)
+        })
+        .collect();
+    if ctl.cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return Err(Error::Cancelled);
+    }
+    for (done, (&(x0, y0, bx, ax, by, ay), out)) in tiles.iter().zip(outs).enumerate() {
+        let out = out?;
+        // the tile's pixels inside the rectangle, with the weights the whole run gives them
+        let wx: Vec<f32> = (0..p.tile).map(|i| weight(i, p.tile, p.overlap, bx, ax)).collect();
+        let wy: Vec<f32> = (0..p.tile).map(|j| weight(j, p.tile, p.overlap, by, ay)).collect();
+        let plane = p.tile * p.tile;
+        for j in 0..p.tile {
+            let y = y0 + j;
+            if y < rect.1 || y >= rect.1 + ch {
+                continue;
+            }
+            let Some(&b) = wy.get(j) else { continue };
+            for i in 0..p.tile {
+                let x = x0 + i;
+                if x < rect.0 || x >= rect.0 + cw {
+                    continue;
+                }
+                let Some(&a) = wx.get(i) else { continue };
+                let w = a * b;
+                let k = (y - rect.1) * cw + (x - rect.0);
+                let t = j * p.tile + i;
+                let (Some(&r), Some(&g), Some(&bl)) = (out.get(t), out.get(plane + t), out.get(2 * plane + t)) else { continue };
+                if let (Some(s), Some(px)) = (wsum.get_mut(k), acc.get_mut(k)) {
+                    *s += w;
+                    px[0] += w * r;
+                    px[1] += w * g;
+                    px[2] += w * bl;
+                }
+            }
+        }
+        if let Some(f) = ctl.progress {
+            f(done + 1, total);
+        }
+    }
+    for (px, &w) in acc.iter_mut().zip(&wsum) {
+        if w > 0.0 {
+            *px = px.map(|v| v / w);
+        }
+    }
+    if acc.iter().flatten().any(|v| !v.is_finite()) {
+        return Err(Error::Model("numbers that are not finite after tile blending".into()));
+    }
+    Ok((Rgb32f { width: cw, height: ch, data: acc }, rect))
+}
+
 /// Bring a tile's output to the input's scale and keep clipped highlights as they were (in place).
 fn finish_tile(input: &[f32], out: &mut [f32], p: &Params, edges: (bool, bool, bool, bool)) {
     let t = p.tile;
@@ -1124,6 +1266,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A region run gives the whole run's pixels inside its rectangle (same tiles, gains and blend weights) while
+    /// running only the tiles that touch it: what a hover preview shows is what the export gets.
+    #[test]
+    fn a_region_is_the_whole_runs_pixels_from_fewer_tiles() {
+        /// Smooths each plane of the tile horizontally and scales it, so tiles disagree near their edges and the
+        /// per-tile gain matters.
+        struct Smear(std::sync::atomic::AtomicUsize, usize);
+        impl TileRunner for Smear {
+            fn run(&self, input: &[f32]) -> Result<Vec<f32>, Error> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                let t = self.1;
+                let mut out = input.to_vec();
+                for (k, v) in out.iter_mut().enumerate() {
+                    let (row, i) = (k / t, k % t);
+                    let (a, b) = (input[row * t + i.saturating_sub(1)], input[row * t + (i + 1).min(t - 1)]);
+                    *v = 1.1e3 * (0.5 * *v + 0.25 * (a + b));
+                }
+                Ok(out)
+            }
+        }
+        let (w, h) = (300usize, 220usize);
+        let img = rgb_test_image(w, h);
+        let p = params(64, 16, Gain::MatchMean { nominal: 1.0e3, max_deviation: 0.2 });
+        let whole_model = Smear(std::sync::atomic::AtomicUsize::new(0), 64);
+        let whole = denoise_linear_rgb(&img, None, &whole_model, &p, &Control::default()).unwrap();
+        let part_model = Smear(std::sync::atomic::AtomicUsize::new(0), 64);
+        let (part, at) = denoise_linear_rgb_region(&img, None, &part_model, &p, &Control::default(), (97, 61, 40, 30)).unwrap();
+        assert_eq!(at, (97, 61, 40, 30));
+        assert!(part_model.0.load(Ordering::Relaxed) < whole_model.0.load(Ordering::Relaxed) / 3, "only the tiles near the rectangle run");
+        for y in 0..30 {
+            for x in 0..40 {
+                let (a, b) = (part.data[y * 40 + x], whole.data[(61 + y) * w + 97 + x]);
+                for c in 0..3 {
+                    assert!((a[c] - b[c]).abs() <= 1e-5 * b[c].abs().max(1.0), "({x}, {y}) channel {c}: {} vs {}", a[c], b[c]);
+                }
+            }
+        }
+        // a rectangle reaching past the picture is cut back to it
+        let (edge, at) = denoise_linear_rgb_region(&img, None, &part_model, &p, &Control::default(), (280, 200, 64, 64)).unwrap();
+        assert_eq!((at, edge.width, edge.height), ((280, 200, 20, 20), 20, 20));
     }
 
     /// Verifies that model scale deviations are normalized tile-by-tile via gain matching.

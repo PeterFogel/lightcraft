@@ -248,6 +248,13 @@ struct Setup {
 }
 
 /// A session with a library on disk holding one raw photo, and the stand-in model installed and chosen.
+/// These tests drive the background maker, which (fork) only makes the pictures of the photos being looked at when
+/// that is switched on: switch it on in the models folder `dir` before a session reads it.
+fn background_on(dir: &std::path::Path) {
+    let st = crate::denoise::Settings { auto: Some(true), ..Default::default() };
+    crate::denoise::write_settings(dir, &st).unwrap();
+}
+
 fn setup(tag: &str, with_model: bool) -> Setup {
     let dir = temp_dir(tag);
     let originals = dir.join("originals");
@@ -259,6 +266,7 @@ fn setup(tag: &str, with_model: bool) -> Setup {
     s.execute("library.import", &json!({"paths": [originals.join("ramp.dng").to_string_lossy()]})).unwrap();
     let id = s.catalog.photos().next().unwrap().id;
     s.execute("library.select", &json!({"ids": [id.0]})).unwrap();
+    background_on(&dir.join("denoise-models"));
     s.set_denoise_models_dir(Some(dir.join("denoise-models")));
     s.denoise.loader = dim_loader(&runs);
     if with_model {
@@ -393,6 +401,7 @@ fn a_manifest_that_does_not_validate_or_name_the_file_is_refused() {
 fn inspecting_another_apps_model_folder_says_what_is_missing() {
     let dir = temp_dir("denoise-foreign");
     let mut s = Session::new().with_fs();
+    background_on(&dir.join("denoise-models"));
     s.set_denoise_models_dir(Some(dir.join("denoise-models")));
     let src = dir.join("rawdenoise");
     std::fs::create_dir_all(&src).unwrap();
@@ -1217,6 +1226,7 @@ fn an_xtrans_photo_is_rejected_by_bayer_model_but_denoised_by_linear_rgb_model()
     s.execute("library.import", &json!({"paths": [xtrans_path.to_string_lossy()]})).unwrap();
     let id = s.catalog.photos().next().unwrap().id;
     s.execute("library.select", &json!({"ids": [id.0]})).unwrap();
+    background_on(&dir.join("denoise-models"));
     s.set_denoise_models_dir(Some(dir.join("denoise-models")));
 
     // First install Bayer model
@@ -1302,6 +1312,7 @@ fn an_xtrans_photo_denoised_by_linear_rec2020_model_transforms_and_exports_clean
     s.execute("library.import", &json!({"paths": [xtrans_path.to_string_lossy()]})).unwrap();
     let id = s.catalog.photos().next().unwrap().id;
     s.execute("library.select", &json!({"ids": [id.0]})).unwrap();
+    background_on(&dir.join("denoise-models"));
     s.set_denoise_models_dir(Some(dir.join("denoise-models")));
 
     s.denoise.loader = gains_linear_loader(&runs_linear, REC2020_GAINS);
@@ -1409,6 +1420,7 @@ fn a_linear_rec2020_product_keeps_the_negative_camera_values_the_inverse_transfo
     s.execute("library.import", &json!({"paths": [xtrans_path.to_string_lossy()]})).unwrap();
     let id = s.catalog.photos().next().unwrap().id;
     s.execute("library.select", &json!({"ids": [id.0]})).unwrap();
+    background_on(&dir.join("denoise-models"));
     s.set_denoise_models_dir(Some(dir.join("denoise-models")));
 
     let counted = runs.clone();
@@ -1441,43 +1453,65 @@ fn a_linear_rec2020_product_keeps_the_negative_camera_values_the_inverse_transfo
 }
 
 #[test]
-fn denoise_by_iso_switches_on_untouched_raws_by_their_iso() {
-    let mut x = setup("by-iso", true);
+fn auto_denoise_follows_iso_and_exposure() {
+    let mut x = setup("auto", true);
     let id = photo(&x.s);
     let set_iso = |s: &mut Session, iso: Option<u32>| {
         let mut meta = s.catalog.photo(id).unwrap().meta.clone();
         meta.iso = iso;
         s.catalog.apply(lightcraft_catalog::Op::SetMeta { id, meta: Box::new(meta) }).unwrap();
     };
-    // below the lowest step: left alone
-    set_iso(&mut x.s, Some(200));
-    let r = x.s.execute("denoise.byIso", &json!({"ids": [id.0]})).unwrap();
-    assert_eq!(r["skipped"]["lowIso"], 1);
+    let auto = |s: &mut Session| s.execute("denoise.auto", &json!({"ids": [id.0]})).unwrap();
+    // a clean photo is left alone
+    set_iso(&mut x.s, Some(160));
+    assert_eq!(auto(&mut x.s)["skipped"]["clean"], 1);
     assert!(!x.s.develop_of(id).unwrap().enhance.denoise_enabled());
-    // a high ISO gets more than a middle one, in one undo step
+    // a high ISO gets more than a middle one, in one undo step, and nothing is queued to be made in the background
     set_iso(&mut x.s, Some(1600));
     let undo = x.s.undo.len();
-    let mid = x.s.execute("denoise.byIso", &json!({"ids": [id.0]})).unwrap()["changed"][0]["amount"].as_f64().unwrap();
+    let mid = auto(&mut x.s)["changed"][0]["amount"].as_f64().unwrap();
     assert_eq!(x.s.undo.len(), undo + 1);
     assert!(x.s.develop_of(id).unwrap().enhance.denoise_enabled());
-    x.s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(x.s.denoise.queued(), 0);
     set_iso(&mut x.s, Some(6400));
-    let high = x.s.execute("denoise.byIso", &json!({"ids": [id.0]})).unwrap()["changed"][0]["amount"].as_f64().unwrap();
+    let high = auto(&mut x.s)["changed"][0]["amount"].as_f64().unwrap();
     assert!(high > mid);
-    // a photo with an Amount but no switch (as older settings have) keeps its Amount
-    x.s.execute("edit.undo", &json!({})).unwrap();
+    // brightening the photo brings its noise up with it
+    set_iso(&mut x.s, Some(1600));
     let mut d = (*x.s.develop_of(id).unwrap()).clone();
-    (d.enhance.denoise, d.enhance.denoise_on) = (35.0, None);
-    let op = x.s.develop_op(id, d, "Import").unwrap();
+    d.light.exposure = 1.5;
+    let op = x.s.develop_op(id, d, "Exposure").unwrap();
     x.s.catalog.apply(op).unwrap();
-    let r = x.s.execute("denoise.byIso", &json!({"ids": [id.0]})).unwrap();
-    assert_eq!(r["skipped"]["switched"], 1);
-    assert_eq!(x.s.develop_of(id).unwrap().enhance.denoise, 35.0);
-    // a photo whose switch was set by hand keeps it
-    x.s.execute("denoise.toggle", &json!({"id": id.0, "enabled": false})).unwrap();
-    let r = x.s.execute("denoise.byIso", &json!({"ids": [id.0]})).unwrap();
-    assert_eq!(r["skipped"]["switched"], 1);
-    assert!(!x.s.develop_of(id).unwrap().enhance.denoise_enabled());
+    let pushed = auto(&mut x.s)["changed"][0]["amount"].as_f64().unwrap();
+    assert!(pushed > mid, "{pushed} vs {mid}");
+    // asked for again, a hand-set Amount follows the automatic one
+    let mut d = (*x.s.develop_of(id).unwrap()).clone();
+    d.enhance.denoise = 5.0;
+    let op = x.s.develop_op(id, d, "Amount").unwrap();
+    x.s.catalog.apply(op).unwrap();
+    auto(&mut x.s);
+    assert_eq!(x.s.develop_of(id).unwrap().enhance.denoise, pushed);
+    drop(x.s);
+    let _ = std::fs::remove_dir_all(x.dir);
+}
+
+#[test]
+fn switching_ai_denoise_on_starts_at_the_automatic_amount() {
+    let mut x = setup("toggle-auto", true);
+    let id = photo(&x.s);
+    let iso = |s: &mut Session, iso: u32| {
+        let mut meta = s.catalog.photo(id).unwrap().meta.clone();
+        meta.iso = Some(iso);
+        s.catalog.apply(lightcraft_catalog::Op::SetMeta { id, meta: Box::new(meta) }).unwrap();
+    };
+    iso(&mut x.s, 6400);
+    let high = x.s.execute("denoise.toggle", &json!({"id": id.0, "enabled": true})).unwrap()["amount"].as_f64().unwrap();
+    x.s.execute("edit.undo", &json!({})).unwrap();
+    iso(&mut x.s, 800);
+    let low = x.s.execute("denoise.toggle", &json!({"id": id.0, "enabled": true})).unwrap()["amount"].as_f64().unwrap();
+    assert!(high > low && low > 0.0, "{high} vs {low}");
+    // turning it on makes nothing in the background
+    assert_eq!(x.s.denoise.queued(), 0);
     drop(x.s);
     let _ = std::fs::remove_dir_all(x.dir);
 }
