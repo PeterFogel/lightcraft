@@ -51,6 +51,7 @@ mod match_colors;
 mod match_edited;
 mod merge;
 mod move_to_share;
+mod my_style;
 #[cfg(unix)]
 mod opened_folder;
 mod organize;

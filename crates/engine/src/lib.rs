@@ -395,6 +395,8 @@ pub struct Session {
     pub signatures: std::collections::HashMap<String, [f32; 64]>,
     /// Imported `.cube` LUT profiles.
     pub lut_profiles: Vec<cmd::lut_profiles::LutProfile>,
+    /// The learned personal style (`style.learn`), kept in the library's preferences.
+    pub my_style: Option<cmd::my_style::StyleProfile>,
     /// The target album B adds to (`None` = the Quick Collection).
     pub target_album: Option<lightcraft_catalog::AlbumId>,
     /// Auto import: files seen in the watched folder and their size then (a file is imported once
@@ -563,6 +565,7 @@ impl Session {
             label_sets: Vec::new(),
             signatures: Default::default(),
             lut_profiles: Vec::new(),
+            my_style: None,
             target_album: None,
             auto_import_seen: Default::default(),
             keyword_sets: Vec::new(),

@@ -45,6 +45,7 @@ mod match_edited;
 mod merge;
 pub mod metadata;
 pub mod missing;
+pub mod my_style;
 mod organize;
 pub mod recipe_profile;
 pub(crate) use organize::fix_selection;
@@ -174,6 +175,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(fuji_recipe::specs());
         v.extend(recipe_profile::specs());
         v.extend(preset_amount::specs());
+        v.extend(my_style::specs());
         v.extend(color::specs());
         v.extend(cast_faces::specs());
         v.extend(curves::specs());

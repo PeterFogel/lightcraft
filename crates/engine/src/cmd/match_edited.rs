@@ -207,7 +207,7 @@ fn ids_param(p: &Value, key: &str, c: &str) -> Result<Option<Vec<PhotoId>>> {
 
 /// Whether photo `id` teaches: edited (a white balance alone counts, though the grid's "edited"
 /// badge leaves it out), and not last by this command.
-fn teaches(s: &Session, id: PhotoId) -> bool {
+pub(crate) fn teaches(s: &Session, id: PhotoId) -> bool {
     s.catalog.photo(id).is_some_and(|p| {
         let start = p.import_defaults().wb;
         // As Shot reads the source's own white, whatever numbers either holds (as `Photo::is_edited`)

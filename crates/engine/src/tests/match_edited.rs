@@ -11,14 +11,14 @@ use crate::media::SourceLevel;
 
 /// A shot: capture time (minutes after 12:00), light gathered (`stops` around 1/125 s, f/4,
 /// ISO 400), pixel brightness, camera white and its warmth in the pixels.
-struct Shot {
-    minute: u32,
-    stops: f64,
-    level: f32,
-    as_shot: (f64, f64),
+pub(super) struct Shot {
+    pub(super) minute: u32,
+    pub(super) stops: f64,
+    pub(super) level: f32,
+    pub(super) as_shot: (f64, f64),
 }
 
-fn shoot(shots: &[Shot]) -> (Session, Vec<PhotoId>) {
+pub(super) fn shoot(shots: &[Shot]) -> (Session, Vec<PhotoId>) {
     let mut s = Session::with_demo();
     let ids: Vec<PhotoId> = s.visible_cloned().into_iter().take(shots.len()).collect();
     assert_eq!(ids.len(), shots.len(), "the demo library has enough photos");
@@ -50,7 +50,7 @@ fn shoot(shots: &[Shot]) -> (Session, Vec<PhotoId>) {
     (s, ids)
 }
 
-fn set(s: &mut Session, id: PhotoId, d: DevelopSettings, label: &str) {
+pub(super) fn set(s: &mut Session, id: PhotoId, d: DevelopSettings, label: &str) {
     let op = s.develop_op(id, d, label).unwrap();
     s.catalog.apply(op).unwrap();
 }
@@ -62,7 +62,7 @@ fn edit(s: &mut Session, id: PhotoId, f: impl FnOnce(&mut DevelopSettings)) {
     set(s, id, d, "Exposure");
 }
 
-fn develop(s: &Session, id: PhotoId) -> DevelopSettings {
+pub(super) fn develop(s: &Session, id: PhotoId) -> DevelopSettings {
     (*s.develop_of(id).unwrap()).clone()
 }
 
@@ -70,7 +70,7 @@ fn mired(k: f64) -> f64 {
     1e6 / k
 }
 
-fn select(s: &mut Session, ids: &[PhotoId]) {
+pub(super) fn select(s: &mut Session, ids: &[PhotoId]) {
     let all: Vec<u64> = ids.iter().map(|i| i.0).collect();
     s.execute("library.select", &json!({"ids": all, "active": ids[0].0})).unwrap();
 }
