@@ -1204,10 +1204,28 @@ pub enum MaskShape {
         lo_feather: f64,
         hi_feather: f64,
     },
+    /// Depth range: the parts of the photo between `lo` and `hi` (0 nearest … 1 farthest of the
+    /// photo's own depths), with a linear falloff `feather` wide on each side ([`depth_alpha`]).
+    /// `depth` is the photo's depth map, computed once by a depth model and stored like an AI
+    /// selection ([`crate::SegMask::from_depth`]), so rendering never needs the model.
     DepthRange {
         lo: f64,
         hi: f64,
         feather: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        depth: Option<crate::SegMask>,
+    },
+    /// A virtual light (Relight): a soft point light at `at` (normalized on the photo as shot),
+    /// `height` in front of the surface there and reaching about `size` (both in units of the
+    /// photo's long edge), shading the scene's relief read from the depth map `depth` (stored as
+    /// a Depth Range's is). Its alpha is how much light each point gets: most where the surface
+    /// faces the light, falling off with distance, none on the farthest depths (the sky).
+    Light {
+        at: Point,
+        height: f64,
+        size: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        depth: Option<crate::SegMask>,
     },
     /// AI / automatic selections, evaluated by a segmenter.
     Subject,
@@ -1308,8 +1326,11 @@ impl Default for Mask {
 
 impl DevelopSettings {
     /// Calls `f` for every segmentation grid stored in these settings (the `seg` and `detail`
-    /// of Object and Prompt mask shapes).
+    /// of Object and Prompt mask shapes, the depth map of a Depth Range and of the Lens Blur).
     pub fn visit_seg_masks(&self, f: &mut impl FnMut(&crate::SegMask)) {
+        if let Some(d) = &self.lens_blur.depth {
+            f(d);
+        }
         for mask in &self.masks {
             for component in &mask.components {
                 visit_shape(&component.shape, f);
@@ -1320,6 +1341,9 @@ impl DevelopSettings {
     /// [`DevelopSettings::visit_seg_masks`] with mutable access (resolving references into a
     /// snapshot's grid table).
     pub fn visit_seg_masks_mut(&mut self, f: &mut impl FnMut(&mut crate::SegMask)) {
+        if let Some(d) = &mut self.lens_blur.depth {
+            f(d);
+        }
         for mask in &mut self.masks {
             for component in &mut mask.components {
                 visit_shape_mut(&mut component.shape, f);
@@ -1346,6 +1370,7 @@ fn visit_shape(shape: &MaskShape, f: &mut impl FnMut(&crate::SegMask)) {
                 f(d);
             }
         }
+        MaskShape::DepthRange { depth: Some(depth), .. } | MaskShape::Light { depth: Some(depth), .. } => f(depth),
         _ => {}
     }
 }
@@ -1368,6 +1393,7 @@ fn visit_shape_mut(shape: &mut MaskShape, f: &mut impl FnMut(&mut crate::SegMask
                 f(d);
             }
         }
+        MaskShape::DepthRange { depth: Some(depth), .. } | MaskShape::Light { depth: Some(depth), .. } => f(depth),
         _ => {}
     }
 }
@@ -1384,6 +1410,9 @@ pub enum SpotMode {
     Clone,
     /// Content-aware: the spot is rebuilt from patches of its surroundings (no single source).
     Fill,
+    /// Rebuilt with an AI model's drawing of what lies behind ([`Spot::guide`]) and the photo's
+    /// own fine detail; without a guide it renders as [`SpotMode::Fill`].
+    Rebuild,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1398,11 +1427,15 @@ pub struct Spot {
     pub opacity: f64,
     /// Source offset (normalized) from the target; None = auto (content-aware remove).
     pub source_offset: Option<Point>,
+    /// A [`SpotMode::Rebuild`] spot's drawing of what lies behind it (computed by the app with
+    /// the model when the spot is made or changed).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guide: Option<crate::SpotGuide>,
 }
 
 impl Default for Spot {
     fn default() -> Self {
-        Self { mode: SpotMode::Remove, points: Vec::new(), size: 0.02, feather: 50.0, opacity: 100.0, source_offset: None }
+        Self { mode: SpotMode::Remove, points: Vec::new(), size: 0.02, feather: 50.0, opacity: 100.0, source_offset: None, guide: None }
     }
 }
 
@@ -1442,9 +1475,10 @@ pub struct LensBlur {
     pub enabled: bool,
     /// Blur of what is out of focus, 0..100 (100: a disc of 3.5 % of the long edge).
     pub amount: f64,
-    /// Reserved for a depth map (not rendered yet).
+    /// With a [`LensBlur::depth`] map: the depth in focus, 0 (the photo's nearest) … 100 (its farthest).
     pub focal_distance: f64,
-    /// Reserved for a depth map (not rendered yet).
+    /// With a [`LensBlur::depth`] map: how deep a band around [`LensBlur::focal_distance`] stays
+    /// fully sharp, 0..100 of the photo's depths.
     pub focal_range: f64,
     /// How much brighter the out-of-focus highlights turn into bokeh discs, 0..100. Omitted while
     /// 0, so settings without it keep their JSON (and hash).
@@ -1475,6 +1509,11 @@ pub struct LensBlur {
     /// the shape's preset, in the middle of the crop.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub area: Option<FocusArea>,
+    /// The photo's depth map (0 nearest … 1 farthest, as a Depth Range's, [`crate::SegMask::from_depth`]):
+    /// with it, the blur grows with each pixel's distance in depth from the focal plane, as a lens's
+    /// does, instead of with its distance from the focus area. Omitted while there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<crate::SegMask>,
 }
 
 /// A fixed focus shape on the photo: an upright ellipse.
@@ -1575,6 +1614,7 @@ impl Default for LensBlur {
             amount: 0.0,
             focal_distance: 0.0,
             focal_range: 0.0,
+            depth: None,
             boost: 0.0,
             focus_mask: None,
             focus_strokes: Vec::new(),
@@ -1675,4 +1715,13 @@ impl DevelopSettings {
         s.effects.clarity = add(s.effects.clarity, h.sdr_clarity);
         std::borrow::Cow::Owned(s)
     }
+}
+
+/// How much of a point at depth `d` (0 nearest … 1 farthest) a Depth Range selects: 1 between
+/// `lo` and `hi`, falling off linearly to 0 over `feather` on each side.
+pub fn depth_alpha(d: f32, lo: f32, hi: f32, feather: f32) -> f32 {
+    let f = feather.max(1e-4);
+    let up = ((d - (lo - f)) / f).clamp(0.0, 1.0);
+    let down = (((hi + f) - d) / f).clamp(0.0, 1.0);
+    up.min(down)
 }

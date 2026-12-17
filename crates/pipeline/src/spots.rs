@@ -12,13 +12,18 @@
 //!   source: PatchMatch-based completion ([`lightcraft_inpaint::complete`]), coarse to fine, so the
 //!   structure is chosen at a scale set by the spot's size (the same at preview and export size).
 //!   Deterministic; the source offset is ignored.
+//! - **Rebuild** follows an AI model's drawing of what lies behind the spot ([`Spot::guide`], made
+//!   by the app): the drawing gives the coarse picture, as stops above or below a smooth fill from the
+//!   hole's edge, and the photo's own fine detail (grain, texture) is filled in by the same patch
+//!   completion as Fill. Without a usable guide the spot renders as Fill.
 
-use lightcraft_develop::{DevelopSettings, Process, Spot, SpotMode};
+use lightcraft_develop::{DevelopSettings, Process, Spot, SpotGuide, SpotMode};
 use lightcraft_geom::Point;
 use lightcraft_raster::Rgb32f;
 
 use crate::geometry::Frame;
 
+mod guided;
 mod pinned;
 
 /// How Heal and Remove spots blend their source in, and how every spot reads it: chosen by the
@@ -337,8 +342,8 @@ pub struct SpotLayout {
     pub opacity: f32,
     /// Heal / Remove (tone from the surroundings) rather than Clone or Fill.
     pub heal: bool,
-    /// Content-aware Fill: the stroke is rebuilt from the box around it (CPU only; the GPU
-    /// renderer leaves photos with a Fill spot to the CPU).
+    /// Content-aware Fill or Rebuild: the stroke is rebuilt from the box around it (CPU only; the
+    /// GPU renderer leaves photos with such a spot to the CPU).
     pub fill: bool,
 }
 
@@ -356,7 +361,7 @@ pub fn layout(spot: &Spot, frame: &Frame, w: usize, h: usize, ppl: f64) -> Optio
         })
         .collect();
     pts.first()?;
-    let fill = spot.mode == SpotMode::Fill;
+    let fill = matches!(spot.mode, SpotMode::Fill | SpotMode::Rebuild);
     let offset = if fill {
         Some((0.0, 0.0))
     } else {
@@ -409,6 +414,131 @@ fn fill_box(src: &mut [[f32; 3]], tgt: &[[f32; 3]], alpha: &[f32], bw: usize, bh
     for (d, v) in src.iter_mut().zip(pixels) {
         *d = *v;
     }
+}
+
+/// How far past its stroke a Rebuild spot's hole reaches (the model and the smooth fill both treat
+/// this band as unknown, so an object's soft edge and halo do not leak into what replaces it).
+pub fn rebuild_reach(r: f32) -> f32 {
+    r + (r * 0.15).max(2.0)
+}
+
+/// A Rebuild spot's hole over a `w × h` box at (`bx`, `by`): pixels within [`rebuild_reach`] of the
+/// stroke (`pts` and `r` in the same pixels).
+pub fn rebuild_hole(pts: &[(f32, f32)], r: f32, bx: usize, by: usize, w: usize, h: usize) -> Vec<bool> {
+    hole_within(pts, rebuild_reach(r), bx, by, w, h)
+}
+
+/// Pixels of a `w × h` box at (`bx`, `by`) within `reach` of the stroke.
+fn hole_within(pts: &[(f32, f32)], reach: f32, bx: usize, by: usize, w: usize, h: usize) -> Vec<bool> {
+    let mut hole = Vec::with_capacity(w * h);
+    for y in 0..h {
+        for x in 0..w {
+            hole.push(distance(pts, (bx + x) as f32 + 0.5, (by + y) as f32 + 0.5) < reach);
+        }
+    }
+    hole
+}
+
+/// Below this linear value a ratio between two pictures is noise.
+const REBUILD_FLOOR: f32 = 1e-3;
+
+/// A Rebuild spot's stroke and box, in output pixels.
+struct Rebuild<'a> {
+    pts: &'a [(f32, f32)],
+    r: f32,
+    bx: usize,
+    by: usize,
+    bw: usize,
+    bh: usize,
+}
+
+/// Rebuild of the box from `guide`: the model's drawing over the hole, corrected by a smooth field
+/// (how the photo around the hole differs now from what the model saw there, filled in across the
+/// hole), plus the box's fine detail completed into the hole from its surroundings. `to_norm` maps
+/// an output pixel position to normalized photo coordinates, `to_out` back. False (nothing written)
+/// when the guide is damaged or does not cover the spot.
+fn rebuild_box(
+    src: &mut [[f32; 3]],
+    tgt: &[[f32; 3]],
+    b: &Rebuild<'_>,
+    guide: &SpotGuide,
+    to_norm: &dyn Fn(f32, f32) -> (f64, f64),
+    to_out: &dyn Fn(f64, f64) -> (f32, f32),
+) -> bool {
+    let (Some(colors), Some(rect)) = (guide.colors(), guide.bounds()) else {
+        return false;
+    };
+    let (gw, gh) = (guide.w as usize, guide.h as usize);
+    let Rebuild { pts, r, bx, by, bw, bh } = *b;
+    // how many output pixels one guide pixel spans: the model saw the picture at that scale, so it is
+    // compared with the photo blurred to it
+    let (a, c) = (to_out(rect[0], rect[1]), to_out(rect[2], rect[1]));
+    let span = (c.0 - a.0).hypot(c.1 - a.1) / gw as f32;
+    let scale = span.max(1.0);
+    // the hole as the model's: its floor of 2 guide pixels is less than 2 output pixels in a render
+    // smaller than the guide (a preview, a thumbnail), where 2 output pixels would reach past the
+    // ring the guide keeps
+    let hole = hole_within(pts, r + (r * 0.15).max(2.0 * span.clamp(0.0, 1.0)), bx, by, bw, bh);
+    // the drawing, scene-linear, at every pixel of the box it covers
+    let sample = |x: usize, y: usize| -> Option<[f32; 3]> {
+        let (nx, ny) = to_norm((bx + x) as f32 + 0.5, (by + y) as f32 + 0.5);
+        let gx = (nx - rect[0]) / (rect[2] - rect[0]) * gw as f64 - 0.5;
+        let gy = (ny - rect[1]) / (rect[3] - rect[1]) * gh as f64 - 0.5;
+        if !(-0.5..=gw as f64 - 0.5).contains(&gx) || !(-0.5..=gh as f64 - 0.5).contains(&gy) {
+            return None;
+        }
+        let (gx, gy) = (gx.clamp(0.0, (gw - 1) as f64), gy.clamp(0.0, (gh - 1) as f64));
+        let (x0, y0) = (gx.floor() as usize, gy.floor() as usize);
+        let (x1, y1) = ((x0 + 1).min(gw - 1), (y0 + 1).min(gh - 1));
+        let (tx, ty) = ((gx - x0 as f64) as f32, (gy - y0 as f64) as f32);
+        let mut sum = [0.0f32; 3];
+        let mut wsum = 0.0f32;
+        for (xx, yy, wt) in [(x0, y0, (1.0 - tx) * (1.0 - ty)), (x1, y0, tx * (1.0 - ty)), (x0, y1, (1.0 - tx) * ty), (x1, y1, tx * ty)] {
+            if let Some(c) = colors[yy * gw + xx] {
+                for ch in 0..3 {
+                    sum[ch] += lightcraft_color::transfer::srgb_to_linear(c[ch]) * wt;
+                }
+                wsum += wt;
+            }
+        }
+        (wsum > 1e-3).then(|| sum.map(|v| v / wsum))
+    };
+    let drawn: Vec<Option<[f32; 3]>> = (0..bw * bh).map(|i| sample(i % bw, i / bw)).collect();
+    if hole.iter().zip(&drawn).any(|(h, d)| *h && d.is_none()) {
+        return false;
+    }
+    let coarse = if scale > 1.5 { blur_outside(tgt, &hole, bw, bh, scale * 0.5) } else { tgt.to_vec() };
+    // the correction: log ratio of the photo now to the drawing, on the ring, filled across the hole
+    let mut fix = vec![0.0f32; 3 * bw * bh];
+    for i in 0..bw * bh {
+        if let (false, Some(d)) = (hole[i], drawn[i]) {
+            for ch in 0..3 {
+                fix[i * 3 + ch] = (coarse[i][ch].max(REBUILD_FLOOR) / d[ch].max(REBUILD_FLOOR)).log2().clamp(-4.0, 4.0);
+            }
+        }
+    }
+    let fix = lightcraft_inpaint::membrane_fill(bw, bh, 3, &fix, &hole);
+    let wanted: Vec<[f32; 3]> = (0..bw * bh)
+        .map(|i| match (hole[i], drawn[i]) {
+            (true, Some(d)) => std::array::from_fn(|ch| d[ch] * fix[i * 3 + ch].exp2()),
+            _ => tgt[i],
+        })
+        .collect();
+    // the photo's own patches, arranged after the drawing
+    let out = guided::fill(tgt, &wanted, &hole, bw, bh, (1.5 * scale).max(2.0)).unwrap_or(wanted);
+    for i in 0..bw * bh {
+        src[i] = if hole[i] { out[i] } else { tgt[i] };
+    }
+    true
+}
+
+/// A blur of the box (`sigma` px) over the pixels outside the hole only.
+fn blur_outside(tgt: &[[f32; 3]], hole: &[bool], bw: usize, bh: usize, sigma: f32) -> Vec<[f32; 3]> {
+    let out: Vec<f32> = hole.iter().map(|h| if *h { 0.0 } else { 1.0 }).collect();
+    let weighted = Rgb32f { width: bw, height: bh, data: tgt.iter().zip(&out).map(|(t, m)| t.map(|c| c * m)).collect() };
+    let wts = lightcraft_raster::Plane { width: bw, height: bh, data: out };
+    let (bt, bm) = (lightcraft_raster::blur::gaussian(&weighted, sigma), lightcraft_raster::blur::gaussian(&wts, sigma));
+    bt.data.iter().zip(&bm.data).map(|(t, m)| t.map(|c| c / m.max(1e-4))).collect()
 }
 
 /// The distance from the pixel centre (`px`, `py`) to the nearest of the stroke's points.
@@ -464,7 +594,30 @@ pub fn apply(img: &mut Rgb32f, spots: &[Spot], frame: &Frame, ppl: f64, method: 
             }
         }
         if fill {
-            fill_box(&mut src, &tgt, &alpha, bw, bh);
+            let rebuilt = match (&spot.mode, &spot.guide) {
+                (SpotMode::Rebuild, Some(g)) => {
+                    let to_out = frame.norm_to_out(w, h);
+                    let to_norm = frame.out_to_norm(w, h);
+                    rebuild_box(
+                        &mut src,
+                        &tgt,
+                        &Rebuild { pts: &pts, r, bx: bx0, by: by0, bw, bh },
+                        g,
+                        &|x, y| {
+                            let q = to_norm.apply(Point::new(f64::from(x), f64::from(y)));
+                            (q.x, q.y)
+                        },
+                        &|x, y| {
+                            let q = to_out.apply(Point::new(x, y));
+                            (q.x as f32, q.y as f32)
+                        },
+                    )
+                }
+                _ => false,
+            };
+            if !rebuilt {
+                fill_box(&mut src, &tgt, &alpha, bw, bh);
+            }
         }
         let healed = if pinned_heal { pinned::heal(&pinned::Patch { w: bw, h: bh, src: &src, tgt: &tgt, dist: &dist, r }) } else { None };
         let pinned_here = healed.is_some();
@@ -541,6 +694,7 @@ mod tests {
                     feather: 0.0,
                     opacity: 0.0,
                     source_offset: Some(Point::new(8.0 / 64.0, 0.0)),
+                    guide: None,
                 };
                 apply(&mut img, &[spot], &frame, frame.px_per_long(64), method);
                 for (i, (actual, expected)) in img.data.iter().zip(&original.data).enumerate() {
@@ -567,6 +721,7 @@ mod tests {
                 feather: 0.0,
                 opacity: 100.0,
                 source_offset: Some(Point::new(0.125, 0.0)),
+                guide: None,
             };
             apply(&mut img, &[spot], &frame, frame.px_per_long(w), method);
             let (x, y) = (cx as usize, cy as usize);
@@ -617,6 +772,7 @@ mod tests {
             size: 0.06,
             feather: 0.0,
             source_offset: Some(Point::new(0.3, 0.0)),
+            guide: None,
             ..Default::default()
         }
     }
@@ -638,6 +794,91 @@ mod tests {
         let mut again = striped_with_blot(w, h, 8);
         apply(&mut again, &[fill_spot()], &frame, frame.px_per_long(w), HealMethod::Pinned);
         assert_eq!(img.data, again.data);
+    }
+
+    /// Two halves with grain and a red blot over their border; the drawing (at half resolution, as
+    /// the model's would be) moves the border inside the hole.
+    fn halves_with_blot(w: usize, h: usize) -> (Rgb32f, lightcraft_develop::SpotGuide, usize) {
+        let mut rng = 0x1234_5678u64;
+        let mut noise = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            ((rng % 1000) as f32 / 1000.0 - 0.5) * 0.06
+        };
+        let mut img = Rgb32f::from_fn(w, h, |x, _| if x < w / 2 { [0.05; 3] } else { [0.5; 3] });
+        for v in &mut img.data {
+            let n = noise();
+            *v = v.map(|c| c + n);
+        }
+        let (cx, cy, r) = (w as f32 / 2.0, h as f32 / 2.0, w as f32 * 0.05);
+        for y in 0..h {
+            for x in 0..w {
+                if (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy) < r {
+                    img.set(x, y, [1.0, 0.0, 0.0]);
+                }
+            }
+        }
+        let border = w / 2 + (r * 0.6) as usize;
+        let (gw, gh) = (w / 2, h / 2);
+        let srgb = |v: f32| lightcraft_color::transfer::linear_to_srgb(v);
+        let colors: Vec<[f32; 3]> = (0..gw * gh).map(|i| [if 2 * (i % gw) < border { srgb(0.05) } else { srgb(0.5) }; 3]).collect();
+        let guide = lightcraft_develop::SpotGuide::from_colors(gw, gh, &colors, &vec![true; gw * gh], [0.0, 0.0, 1.0, 1.0]);
+        (img, guide, border)
+    }
+
+    /// Rebuild follows the drawing (the border where it says, not where Fill would guess) with the
+    /// photo's grain, and nothing of the blot is left; without a usable drawing it renders as Fill.
+    #[test]
+    fn rebuild_follows_the_drawing_with_the_photos_grain() {
+        let (w, h) = (240, 160);
+        let (mut img, guide, border) = halves_with_blot(w, h);
+        let frame = Frame::new(w, h, &DevelopSettings::default(), true);
+        let spot = Spot {
+            mode: SpotMode::Rebuild,
+            points: vec![Point::new(0.5, 0.5)],
+            size: 0.06,
+            feather: 0.0,
+            guide: Some(guide.clone()),
+            ..Default::default()
+        };
+        apply(&mut img, std::slice::from_ref(&spot), &frame, frame.px_per_long(w), HealMethod::Pinned);
+        let row = |img: &Rgb32f, y: usize, xs: std::ops::Range<usize>| xs.clone().map(|x| img.get(x, y)[0]).sum::<f32>() / xs.len() as f32;
+        // between the photo's border and the drawing's, the drawing's dark side
+        let moved = (w / 2 + 2)..(border - 2);
+        assert!(row(&img, h / 2, moved.clone()) < 0.2, "dark where the drawing is: {}", row(&img, h / 2, moved.clone()));
+        let bright = (border + 3)..(w / 2 + 12);
+        assert!(row(&img, h / 2, bright.clone()) > 0.35, "bright past it: {}", row(&img, h / 2, bright));
+        let grain: f32 = (w / 2 - 10..w / 2).map(|x| (img.get(x, h / 2)[0] - img.get(x + 1, h / 2)[0]).abs()).sum::<f32>() / 10.0;
+        assert!(grain > 0.005, "grain kept: {grain}");
+        assert!(img.data.iter().all(|v| v[1] > v[0] - 0.4), "no red left");
+        // a damaged drawing: Fill instead, the blot still gone
+        let (mut img, _, _) = halves_with_blot(w, h);
+        let broken = Spot { guide: Some(lightcraft_develop::SpotGuide { data: "!!".into(), ..guide }), ..spot };
+        apply(&mut img, &[broken], &frame, frame.px_per_long(w), HealMethod::Pinned);
+        assert!(img.data.iter().all(|v| v.iter().all(|c| c.is_finite()) && v[1] > v[0] - 0.4), "Fill took over");
+    }
+
+    /// A small Rebuild spot in a render smaller than its drawing (a preview of a large photo) still
+    /// uses the drawing: the drawing keeps only a thin ring past its hole, measured in its own pixels.
+    #[test]
+    fn a_small_rebuild_spot_in_a_small_render_keeps_its_drawing() {
+        let (w, k) = (64usize, 4usize);
+        let tgt: Vec<[f32; 3]> = (0..w * w).map(|i| [0.2 + 0.01 * (i % 7) as f32; 3]).collect();
+        let (gw, r) = (w * k, 3.0f32);
+        // the hole the model saw (in its own pixels) and the 4-pixel ring it keeps
+        let reach = rebuild_reach(r * k as f32) + 4.0;
+        let c = gw as f32 / 2.0;
+        let keep: Vec<bool> = (0..gw * gw).map(|i| ((i % gw) as f32 + 0.5 - c).hypot((i / gw) as f32 + 0.5 - c) < reach).collect();
+        let guide = lightcraft_develop::SpotGuide::from_colors(gw, gw, &vec![[0.45; 3]; gw * gw], &keep, [0.0, 0.0, 1.0, 1.0]);
+        let mut src = tgt.clone();
+        let pts = [(w as f32 / 2.0, w as f32 / 2.0)];
+        let b = Rebuild { pts: &pts, r, bx: 0, by: 0, bw: w, bh: w };
+        let n = w as f64;
+        assert!(
+            rebuild_box(&mut src, &tgt, &b, &guide, &|x, y| (f64::from(x) / n, f64::from(y) / n), &|x, y| ((x * n) as f32, (y * n) as f32)),
+            "the drawing covers the hole at this scale"
+        );
     }
 
     /// Fill at half size matches the full-size fill box-downscaled (resolution independence).
@@ -684,6 +925,7 @@ mod tests {
                 size: 0.05,
                 feather: 0.0,
                 source_offset: Some(Point::new(0.5, 0.0)),
+                guide: None,
                 ..Default::default()
             };
             apply(&mut img, &[spot], &frame, frame.px_per_long(100), method);

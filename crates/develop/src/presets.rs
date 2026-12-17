@@ -133,6 +133,11 @@ impl SettingsGroup {
 }
 
 /// The subset of `s` covering `groups`, as a partial JSON object.
+///
+/// What only fits this photo's pixels stays behind: Lens Blur's depth map (a photo that receives
+/// the group keeps its own map; one copied from a photo without a map loses its own, as the group
+/// says), and a Rebuild spot's drawing of what lay behind it (the spot renders as Fill on the
+/// receiving photo until it is drawn again there).
 pub fn extract_groups(s: &DevelopSettings, groups: &[SettingsGroup]) -> Value {
     let full = s.to_json_for_merge();
     let mut out = Map::new();
@@ -141,6 +146,16 @@ pub fn extract_groups(s: &DevelopSettings, groups: &[SettingsGroup]) -> Value {
             if let Some(v) = full.get(*k) {
                 out.insert((*k).to_string(), v.clone());
             }
+        }
+    }
+    if let Some(Value::Object(b)) = out.get_mut("lens_blur")
+        && b.remove("depth").is_none()
+    {
+        b.insert("depth".into(), Value::Null);
+    }
+    if let Some(Value::Array(spots)) = out.get_mut("spots") {
+        for sp in spots.iter_mut().filter_map(Value::as_object_mut) {
+            sp.remove("guide");
         }
     }
     Value::Object(out)
@@ -440,6 +455,30 @@ mod tests {
         assert_eq!(b.light.exposure, 1.0);
         assert_eq!(b.effects.clarity, 30.0);
         assert_eq!(b.crop.geometry.angle, 0.0);
+    }
+
+    /// A depth map and a Rebuild spot's drawing belong to their photo: copying the groups leaves
+    /// them behind, and the receiving photo keeps its own map.
+    #[test]
+    fn photo_specific_data_stays_behind() {
+        let map = |v: f32| crate::SegMask::from_depth(4, &[v; 16]);
+        let mut a = DevelopSettings::default();
+        a.lens_blur.enabled = true;
+        a.lens_blur.depth = Some(map(0.2));
+        a.spots.push(crate::Spot {
+            mode: crate::SpotMode::Rebuild,
+            guide: Some(crate::SpotGuide::from_colors(2, 2, &[[0.5; 3]; 4], &[true; 4], [0.4, 0.4, 0.6, 0.6])),
+            ..Default::default()
+        });
+        let copied = extract_groups(&a, &[SettingsGroup::LensBlur, SettingsGroup::Spots]);
+        let mut b = DevelopSettings::default();
+        b.lens_blur.depth = Some(map(0.8));
+        let b = apply_partial(&b, &copied, 1.0);
+        assert!(b.lens_blur.enabled && b.lens_blur.depth == Some(map(0.8)), "the blur comes, the map stays the photo's own");
+        assert!(b.spots.len() == 1 && b.spots[0].guide.is_none(), "the spot comes without the drawing");
+        // from a photo without a map: the receiving photo's goes, as the group says
+        let plain = extract_groups(&DevelopSettings::default(), &[SettingsGroup::LensBlur]);
+        assert!(apply_partial(&b, &plain, 1.0).lens_blur.depth.is_none());
     }
 
     #[test]

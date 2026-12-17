@@ -53,7 +53,7 @@ use info::{
     preview_only_pill, quick_name,
 };
 pub(crate) use info::{draw_focus_point, failed_pill, loupe_pill, rendering_overdue};
-use lens_blur::{lens_blur_brush_overlay, lens_blur_shape_overlay};
+use lens_blur::{lens_blur_brush_overlay, lens_blur_depth_overlay, lens_blur_shape_overlay};
 use look_ahead::BEHIND;
 pub use look_ahead::LookAhead;
 pub(crate) use look_ahead::{Prepare, look_ahead};
@@ -784,6 +784,7 @@ fn tool_interaction(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Res
         RightPanel::Remove => remove_overlay(app, ui, resp, map, d),
         RightPanel::RedEye => eye_overlay(app, ui, resp, map, d),
         RightPanel::Edit if app.ui.tool == "lensBlurShape" => lens_blur_shape_overlay(app, ui, resp, map, d),
+        RightPanel::Edit if app.ui.tool == "lensBlurDepthFocus" => lens_blur_depth_overlay(app, ui, resp, map, d),
         RightPanel::Edit if app.ui.tool.starts_with("lensBlur") => lens_blur_brush_overlay(app, ui, resp, map),
         _ => {
             // side by side / stacked: Before shows the same frame, so a click in its view (white
@@ -1306,6 +1307,8 @@ pub(crate) fn view_overlay(app: &LightcraftApp, d: &DevelopSettings) -> lightcra
         && let Some(m) = overlay_mask(app, d)
         && !m.components.is_empty()
         && !ai_computing(app, m)
+        // (a Relight light is judged by its effect: its region only when the overlay is asked for)
+        && (app.ui.mask_overlay || !matches!(m.components[0].shape, lightcraft_develop::MaskShape::Light { .. }))
     {
         return Overlay::Mask {
             id: m.id.min(u16::MAX as u32) as u16,

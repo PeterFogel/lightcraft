@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize, Serializer};
 /// Logits are stored in steps of 1/`SCALE`, clamped to ±127/`SCALE` (≈ ±15.9: a sigmoid of
 /// 1 − 1.2e-7, i.e. fully in or out).
 const SCALE: f32 = 8.0;
+/// The logit span a depth map's 0..1 takes ([`SegMask::from_depth`]): just inside the ±127/`SCALE` range.
+pub const DEPTH_SPAN: f32 = 31.0;
 /// Largest grid a stored segmentation may claim (hostile input caps the allocation).
 pub const MAX_SIDE: usize = 1024;
 
@@ -51,6 +53,18 @@ impl SegMask {
         SegMask { rect: Some(rect), ..SegMask::from_logits(side, logits) }
     }
 
+    /// A depth map (`side × side` depths, 0 nearest … 1 farthest) stored as a grid: depth `d` is
+    /// the logit `(d − ½) · DEPTH_SPAN`, so a 0..1 depth takes 248 steps ([`SegMask::depth_of`]).
+    pub fn from_depth(side: usize, depths: &[f32]) -> SegMask {
+        let logits: Vec<f32> = depths.iter().map(|d| (d.clamp(0.0, 1.0) - 0.5) * DEPTH_SPAN).collect();
+        SegMask::from_logits(side, &logits)
+    }
+
+    /// The depth a stored (bilinearly sampled) logit of a [`SegMask::from_depth`] grid stands for.
+    pub fn depth_of(logit: f32) -> f32 {
+        (logit / DEPTH_SPAN + 0.5).clamp(0.0, 1.0)
+    }
+
     /// The covered part, normalized (the whole image without a `rect`); `None` when damaged.
     pub fn bounds(&self) -> Option<[f64; 4]> {
         let r = self.rect.unwrap_or([0.0, 0.0, 1.0, 1.0]);
@@ -66,6 +80,68 @@ impl SegMask {
         let z = base64_decode(&self.data)?;
         let q = miniz_oxide::inflate::decompress_to_vec_with_limit(&z, side * side).ok()?;
         (q.len() == side * side).then(|| q.iter().map(|b| f32::from(*b as i8) / SCALE).collect())
+    }
+}
+
+/// Largest side a stored [`SpotGuide`] may claim (hostile input caps the allocation).
+pub const MAX_GUIDE_SIDE: usize = 1024;
+
+/// What an AI model drew over a Rebuild spot's hole, stored with the spot so rendering never
+/// needs the model: a `w × h` grid over `rect` (normalized photo coordinates, `[x0, y0, x1, y1]`)
+/// of the model's sRGB colours, kept over the hole and a thin ring around it (elsewhere: not kept).
+/// The ring is what a render compares with the photo as it is then, so the drawing follows later
+/// changes of white balance, exposure or tone. Stored as R, G and B planes of bytes (0 = not kept,
+/// 1..255 = the colour), deflated and base64 encoded.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SpotGuide {
+    pub w: u32,
+    pub h: u32,
+    pub rect: [f64; 4],
+    pub data: String,
+}
+
+impl SpotGuide {
+    /// From `w × h` sRGB colours (0..1) over `rect`, kept where `keep` is set.
+    pub fn from_colors(w: usize, h: usize, rgb: &[[f32; 3]], keep: &[bool], rect: [f64; 4]) -> SpotGuide {
+        let mut q = vec![0u8; 3 * w * h];
+        for (i, (c, k)) in rgb.iter().zip(keep).take(w * h).enumerate() {
+            if *k {
+                for ch in 0..3 {
+                    q[ch * w * h + i] = 1 + (c[ch].clamp(0.0, 1.0) * 254.0).round() as u8;
+                }
+            }
+        }
+        let z = miniz_oxide::deflate::compress_to_vec(&q, 8);
+        SpotGuide { w: w as u32, h: h as u32, rect, data: base64_encode(&z) }
+    }
+
+    /// The covered part, normalized; `None` when damaged.
+    pub fn bounds(&self) -> Option<[f64; 4]> {
+        let r = self.rect;
+        (r.iter().all(|v| v.is_finite()) && r[2] > r[0] && r[3] > r[1]).then_some(r)
+    }
+
+    /// The colours (sRGB 0..1, `None` where not kept), or `None` when the data is damaged or claims
+    /// an absurd size.
+    pub fn colors(&self) -> Option<Vec<Option<[f32; 3]>>> {
+        let (w, h) = (self.w as usize, self.h as usize);
+        if w == 0 || h == 0 || w > MAX_GUIDE_SIDE || h > MAX_GUIDE_SIDE {
+            return None;
+        }
+        let z = base64_decode(&self.data)?;
+        let q = miniz_oxide::inflate::decompress_to_vec_with_limit(&z, 3 * w * h).ok()?;
+        if q.len() != 3 * w * h {
+            return None;
+        }
+        let n = w * h;
+        Some(
+            (0..n)
+                .map(|i| {
+                    let v = [q[i], q[n + i], q[2 * n + i]];
+                    v.iter().all(|b| *b > 0).then(|| v.map(|b| f32::from(b - 1) / 254.0))
+                })
+                .collect(),
+        )
     }
 }
 
@@ -292,5 +368,17 @@ mod tests {
         .unwrap();
         assert_eq!(nested.0, None, "the nested writer is refused");
         assert_eq!(nested.1, "{\"side\":4,\"grid\":0}");
+    }
+
+    #[test]
+    fn a_spot_guide_keeps_its_colours_where_kept_and_refuses_absurd_sizes() {
+        let colors = [[0.0, 0.5, 1.0], [0.25, 0.25, 0.25]];
+        let g = SpotGuide::from_colors(2, 1, &colors, &[true, false], [0.0, 0.0, 1.0, 1.0]);
+        let back = g.colors().unwrap();
+        let first = back[0].unwrap();
+        assert!(first.iter().zip(colors[0]).all(|(a, b)| (a - b).abs() < 0.005));
+        assert!(back[1].is_none(), "a cell not kept stays unknown");
+        assert!(SpotGuide { w: 100_000, h: 100_000, ..g.clone() }.colors().is_none());
+        assert!(SpotGuide { rect: [0.5, 0.0, 0.5, 1.0], ..g }.bounds().is_none());
     }
 }

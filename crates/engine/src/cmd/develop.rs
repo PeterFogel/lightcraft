@@ -16,6 +16,13 @@ fn active(s: &Session, c: &str) -> Result<PhotoId> {
 }
 
 /// Modify the active photo's settings with `f` and commit (or preview during an interaction).
+/// How deep a band stays sharp when Lens Blur first uses a depth map (Focal Range): the depth of the
+/// photo's near part, within these.
+const DEPTH_FOCAL_RANGE: (f64, f64) = (5.0, 15.0);
+/// ... and when the focus is at a point (clicked, or where the camera focused): a thin band, as a
+/// lens's depth of field is, so the blur starts right in front of and behind what is in focus.
+const DEPTH_FOCAL_POINT_RANGE: f64 = 10.0;
+
 fn edit(s: &mut Session, c: &str, label: &str, f: impl FnOnce(&mut DevelopSettings) -> Result<()>) -> Result<Value> {
     let id = active(s, c)?;
     let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
@@ -88,7 +95,7 @@ fn recipe_partial(recipe: &[(String, f64)]) -> Option<Value> {
 /// The longest name or group a saved recipe preset may have (characters).
 const MAX_PRESET_TEXT: usize = 100;
 
-pub(super) fn crop_dims(s: &Session, id: PhotoId) -> (f64, f64) {
+pub(crate) fn crop_dims(s: &Session, id: PhotoId) -> (f64, f64) {
     let p = s.catalog.photo(id);
     let (w, h) = p.map(|p| (p.width.max(1) as f64, p.height.max(1) as f64)).unwrap_or((3.0, 2.0));
     let o = p.map(|p| p.develop.orientation).unwrap_or_default();
@@ -606,6 +613,76 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 Ok(out)
             }
+        ),
+        cmd!(
+            "lensBlur.useDepth",
+            "Blur by Depth",
+            [],
+            None,
+            "{point?: [x,y], range?: 0..100} — Lens Blur from the photo's depth map (the depth model computes it once, or a Depth Range mask's map is reused): the blur grows with the distance in depth from the focal plane. The focus goes to `point` (normalized, on the upright uncropped photo), else where the camera focused when the file records it, else the photo's near part; `range` is how deep a band stays sharp (Focal Range; at first a thin band at a point, or as deep as the photo's near part) → {focalDistance, focalRange, from: \"point\"|\"camera\"|\"photo\"}",
+            has_active,
+            |s, p| {
+                const C: &str = "lensBlur.useDepth";
+                let id = active(s, C)?;
+                let given = match p.get("point") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => {
+                        let xy = v.as_array().and_then(|a| Some(Point::new(a.first()?.as_f64()?, a.get(1)?.as_f64()?)));
+                        Some(xy.filter(|q| q.x.is_finite() && q.y.is_finite()).ok_or_else(|| bad(C, "`point` must be [x, y]"))?)
+                    }
+                };
+                let d = s.develop_of(id).unwrap_or_default();
+                let camera = s.catalog.photo(id).and_then(|p| p.meta.focus.clone()).map(|f| {
+                    let r = d.orientation.map_norm_rect(f.rect);
+                    Point::new((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0)
+                });
+                let map = crate::depth::depth_map(s, id)?;
+                let (focal, from) = match (given, camera) {
+                    (Some(q), _) => (crate::depth::depth_at(&map, q), "point"),
+                    (None, Some(q)) => (crate::depth::depth_at(&map, q), "camera"),
+                    (None, None) => (None, "photo"),
+                };
+                // the subject's depth: the focus without a point, and how deep a band stays sharp at first
+                let (middle, deep) = crate::depth::near_band(&map);
+                let focal = (focal.unwrap_or(middle) * 100.0).clamp(0.0, 100.0);
+                let range = match p.get("range").and_then(Value::as_f64) {
+                    Some(r) if r.is_finite() => Some(r.clamp(0.0, 100.0)),
+                    Some(_) => return Err(bad(C, "`range` must be a number 0..100")),
+                    None => None,
+                };
+                edit(s, C, "Lens Blur Depth", |d| {
+                    let b = &mut d.lens_blur;
+                    let first = b.depth.is_none();
+                    b.depth = Some(map);
+                    b.enabled = true;
+                    if b.amount <= 0.0 || !b.amount.is_finite() {
+                        b.amount = 50.0;
+                    }
+                    b.focal_distance = focal;
+                    if let Some(r) = range {
+                        b.focal_range = r;
+                    } else if first {
+                        b.focal_range =
+                            if from == "photo" { (deep * 100.0).clamp(DEPTH_FOCAL_RANGE.0, DEPTH_FOCAL_RANGE.1) } else { DEPTH_FOCAL_POINT_RANGE };
+                    }
+                    d.set_section_enabled("lensBlur", true);
+                    Ok(())
+                })?;
+                let d = s.develop_of(id).unwrap_or_default();
+                Ok(json!({"focalDistance": d.lens_blur.focal_distance, "focalRange": d.lens_blur.focal_range, "from": from}))
+            }
+        ),
+        cmd!(
+            "lensBlur.noDepth",
+            "Stop Blurring by Depth",
+            [],
+            None,
+            "{} — Lens Blur forgets the depth map and goes back to keeping the subject (or the In Focus mask / shape) sharp",
+            has_active,
+            |s, _| edit(s, "lensBlur.noDepth", "Lens Blur Depth Off", |d| {
+                d.lens_blur.depth = None;
+                Ok(())
+            })
         ),
         cmd!(
             "lensBlur.brushReset",

@@ -37,6 +37,18 @@ The port was modified by the LightCraft contributors (2026): translated from Pyt
 Rust on candle and restructured; each ported file says so. Because of this, crates/segment is
 licensed under the Apache License 2.0 only (LICENSE-APACHE), not under the MIT option.
 
+crates/segment/src/depth.rs runs Depth Anything V2 Small, written after the Depth Anything and
+DINOv2 model code of Hugging Face Transformers (src/transformers/models/depth_anything and dinov2),
+Copyright The HuggingFace Team, licensed under the Apache License 2.0. Its weights
+(depth-anything/Depth-Anything-V2-Small-hf, Apache License 2.0) are not part of LightCraft: a user
+downloads them on request, checked against a pinned SHA-256.
+
+crates/segment/src/lama.rs runs the big-LaMa inpainting generator, written after the FFC ResNet
+generator of LaMa (saicinpainting/training/modules/ffc.py, https://github.com/advimman/lama),
+Copyright Samsung AI Center Moscow and the LaMa authors, licensed under the Apache License 2.0. Its
+weights (the Apache License 2.0 big-LaMa release, as the safetensors conversion biali/big-lama) are
+not part of LightCraft: a user downloads them on request, checked against a pinned SHA-256.
+
 The SAM 3 weights are not part of LightCraft and are never distributed with it. A user downloads
 the facebook/sam3 checkpoint only when they choose to (in the app, or by hand), under Meta's SAM
 License (https://github.com/facebookresearch/sam3/blob/main/LICENSE), a separate, non-OSI

@@ -50,6 +50,7 @@ pub mod optics;
 pub mod output;
 pub mod profiles;
 pub mod redeye;
+mod relight;
 pub mod spots;
 pub mod straighten;
 pub mod tone;
@@ -986,6 +987,8 @@ fn plan_preserves_matching_box_size() {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_depth_mask;
 #[cfg(test)]
 mod tests_geometry;
 #[cfg(test)]

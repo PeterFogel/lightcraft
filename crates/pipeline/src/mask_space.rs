@@ -142,6 +142,23 @@ pub fn turn(m: &mut Mask, turn: Orientation) {
     remap(m, &fwd, &back, delta, true);
 }
 
+/// Turn a depth map stored on the oriented photo (Lens Blur's) with it, as [`turn`] turns a mask.
+pub fn turn_seg(seg: &mut Option<SegMask>, turn: Orientation) {
+    if turn == Orientation::Normal {
+        return;
+    }
+    let inv = turn.inverse();
+    let fwd = |p: Point| {
+        let (x, y) = turn.map(p.x, p.y, 1.0, 1.0);
+        Point::new(x, y)
+    };
+    let back = |p: Point| {
+        let (x, y) = inv.map(p.x, p.y, 1.0, 1.0);
+        Point::new(x, y)
+    };
+    remap_segs(seg, &mut [], &fwd, &back);
+}
+
 /// Move every place `m` stores: `fwd` maps an old point to the new frame, `back` a new point to
 /// the old one (for resampling segmentations); radial angles change by `delta` degrees. With
 /// `gradients` false, linear and radial gradients are left to the caller.
@@ -170,6 +187,11 @@ fn remap(m: &mut Mask, fwd: &dyn Fn(Point) -> Point, back: &dyn Fn(Point) -> Poi
                 remap_segs(seg, detail, fwd, back);
             }
             MaskShape::Prompt { seg, detail, .. } => remap_segs(seg, detail, fwd, back),
+            MaskShape::DepthRange { depth, .. } => remap_segs(depth, &mut [], fwd, back),
+            MaskShape::Light { at, depth, .. } => {
+                *at = fwd(*at);
+                remap_segs(depth, &mut [], fwd, back);
+            }
             // computed from the photo at each render (its mattes follow the warp), or colours,
             // tones and depths, which have no place (a colour range's samples are colours)
             MaskShape::Subject
@@ -178,8 +200,7 @@ fn remap(m: &mut Mask, fwd: &dyn Fn(Point) -> Point, back: &dyn Fn(Point) -> Poi
             | MaskShape::People { .. }
             | MaskShape::Landscape { .. }
             | MaskShape::ColorRange { .. }
-            | MaskShape::LuminanceRange { .. }
-            | MaskShape::DepthRange { .. } => {}
+            | MaskShape::LuminanceRange { .. } => {}
         }
     }
 }

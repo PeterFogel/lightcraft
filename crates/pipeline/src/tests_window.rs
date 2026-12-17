@@ -353,6 +353,7 @@ fn with_spot(mode: lightcraft_develop::SpotMode, at: (f64, f64), offset: Option<
         feather: 30.0,
         opacity: 100.0,
         source_offset: offset.map(|(x, y)| Point::new(x, y)),
+        guide: None,
     });
     s
 }
@@ -395,6 +396,7 @@ fn a_spot_reading_exactly_the_span_limit_matches_the_whole_render() {
         feather: 0.0,
         opacity: 100.0,
         source_offset: Some(Point::new(0.8188, 0.0)),
+        guide: None,
     };
     let win = PixelWindow { x: 999, y: 7, w: 2, h: 2 };
     for p in [Process::V1, Process::V8, Process::V13, Process::V14] {
@@ -424,6 +426,7 @@ fn saved_spots_before_v14_render_as_they_did() {
         feather: 40.0,
         opacity: 100.0,
         source_offset: off.map(|o| Point::new(o.0, o.1)),
+        guide: None,
     };
     // sources between pixels, and one chosen automatically
     let spots = vec![

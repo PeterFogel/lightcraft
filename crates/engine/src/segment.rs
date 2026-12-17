@@ -16,7 +16,7 @@
 //! MCP, tests) they wait for the worker.
 
 #[cfg(feature = "sam")]
-mod download;
+pub(crate) mod download;
 #[cfg(feature = "sam")]
 mod worker;
 

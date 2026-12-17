@@ -491,6 +491,7 @@ fn a_region_job_is_refused_when_a_spot_reads_beyond_what_fits() {
         points: vec![lightcraft_geom::Point::new(0.2, 0.5)],
         size: 0.01,
         source_offset: Some(lightcraft_geom::Point::new(0.6, 0.0)),
+        guide: None,
         ..Default::default()
     });
     s.set_develop(id, d, "Spot").unwrap();

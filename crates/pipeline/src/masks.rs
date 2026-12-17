@@ -317,10 +317,165 @@ pub fn shape_alpha(shape: &MaskShape, frame: &Frame, w: usize, h: usize, img: &R
             s.data.iter_mut().for_each(|v| *v = 1.0 - *v);
             out = s;
         }
-        MaskShape::DepthRange { .. } | MaskShape::Landscape { .. } => {}
+        MaskShape::DepthRange { lo, hi, feather, depth: Some(depth) } => {
+            // the stored depth map at each pixel and the range it selects; then the selection's
+            // edges snapped to the photo's (the map is coarser than the photo, and a model's depth
+            // edges are soft where the photo's are sharp)
+            if let Some(grid) = SegGrid::new(depth) {
+                let (lo, hi, f) = (*lo as f32, *hi as f32, *feather as f32);
+                out = depth_plane(&grid, frame, w, h, img, |d| lightcraft_develop::depth_alpha(d, lo, hi, f));
+            }
+        }
+        MaskShape::Light { at, height, size, depth: Some(depth) } => {
+            out = crate::relight::light_plane(depth, frame, w, h, img, &crate::relight::Light { at: *at, height: *height, size: *size });
+        }
+        // (a Depth Range or a Light without a depth map selects nothing)
+        MaskShape::DepthRange { .. } | MaskShape::Light { .. } | MaskShape::Landscape { .. } => {}
     }
     out
 }
+
+/// A value per pixel of a `w × h` output of `frame` from a depth map's depths (`of`, e.g. how much a
+/// Depth Range selects). Away from the map's edges it is the map's, sampled; near one (where the
+/// map's cells around a pixel disagree) each pixel takes the values of the pixels around it that
+/// look like it (a joint bilateral filter of the sampled map, steered by the photo's colours): the
+/// map is coarser than the photo, and a pale horn against a pale sky still differs from it in
+/// colour where its luminance does not.
+pub(crate) fn depth_plane(grid: &SegGrid, frame: &Frame, w: usize, h: usize, img: &Rgb32f, of: impl Fn(f32) -> f32 + Sync) -> Plane {
+    let m = frame.out_to_mask(w, h);
+    let side = grid.side;
+    let mut raw = Plane::new(w, h);
+    if side == 0 || img.width != w || img.height != h {
+        return raw;
+    }
+    for_rows(&mut raw.data, w, |y, row| {
+        for (x, v) in row.iter_mut().enumerate() {
+            *v = of(SegMask::depth_of(grid.logit(m.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5)))));
+        }
+    });
+    let cell_px = grid.cell_px(frame, w) as f32;
+    if !cell_px.is_finite() || cell_px < 0.5 {
+        return raw;
+    }
+    let cells: Vec<f32> = grid.logits.iter().map(|l| of(SegMask::depth_of(*l))).collect();
+    let (gw, gh) = (grid.r[2] - grid.r[0], grid.r[3] - grid.r[1]);
+    let look = |c: [f32; 3]| c.map(|v| if v.is_finite() { v.max(0.0).sqrt() } else { 0.0 });
+    // the filter's reach and the step of its samples (a sparse grid of them: a wide reach at full
+    // resolution would otherwise cost thousands of reads a pixel)
+    let reach = (DEPTH_REACH as f32 * cell_px).max(1.0);
+    let step = (reach / DEPTH_SAMPLES as f32).max(1.0);
+    let n = (reach / step).floor() as isize;
+    let sigma = (DEPTH_SPACE * cell_px).max(0.5);
+    let mut out = Plane::new(w, h);
+    for_rows(&mut out.data, w, |y, row| {
+        for (x, v) in row.iter_mut().enumerate() {
+            let r = raw.data[y * w + x];
+            // the map's cells around the pixel: on an edge where they disagree
+            let q = m.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5));
+            let (cx, cy) = (((q.x - grid.r[0]) / gw * side as f64).floor() as isize, ((q.y - grid.r[1]) / gh * side as f64).floor() as isize);
+            let (mut lo, mut hi) = (r, r);
+            let k = DEPTH_REACH as isize;
+            for j in (cy - k).max(0)..=(cy + k).min(side as isize - 1) {
+                for i in (cx - k).max(0)..=(cx + k).min(side as isize - 1) {
+                    let c = cells[j as usize * side + i as usize];
+                    lo = lo.min(c);
+                    hi = hi.max(c);
+                }
+            }
+            if hi - lo < DEPTH_EDGE {
+                *v = r;
+                continue;
+            }
+            let p = look(img.data[y * w + x]);
+            let span = hi - lo;
+            // the samples around: where along the edge each one is (0 the near side, 1 the far)
+            let mut samples: Vec<(f32, [f32; 3], f32, f32)> = Vec::with_capacity(((2 * n + 1) * (2 * n + 1)) as usize);
+            // the two sides' colours (spatially weighted mean and spread), to tell whether colour
+            // can separate them here at all
+            let mut side = [[0f32; 7]; 2];
+            for j in -n..=n {
+                for i in -n..=n {
+                    let (dx, dy) = (i as f32 * step, j as f32 * step);
+                    let (sx, sy) = ((x as f32 + dx).round(), (y as f32 + dy).round());
+                    if sx < 0.0 || sy < 0.0 || sx as usize >= w || sy as usize >= h {
+                        continue;
+                    }
+                    let at = sy as usize * w + sx as usize;
+                    let c = look(img.data[at]);
+                    let u = ((raw.data[at] - lo) / span).clamp(0.0, 1.0);
+                    let ws = (-(dx * dx + dy * dy) / (2.0 * sigma * sigma)).exp();
+                    if !(0.25..=0.75).contains(&u) {
+                        let t = &mut side[usize::from(u > 0.75)];
+                        t[0] += ws;
+                        for k in 0..3 {
+                            t[1 + k] += ws * c[k];
+                            t[4 + k] += ws * c[k] * c[k];
+                        }
+                    }
+                    samples.push((ws, c, u, raw.data[at]));
+                }
+            }
+            let stats = |t: &[f32; 7]| {
+                let m: [f32; 3] = std::array::from_fn(|k| t[1 + k] / t[0].max(1e-6));
+                let var: f32 = (0..3).map(|k| (t[4 + k] / t[0].max(1e-6) - m[k] * m[k]).max(0.0)).sum();
+                (m, var)
+            };
+            let ((near, _), (far, far_var)) = (stats(&side[0]), stats(&side[1]));
+            let apart: f32 = (0..3).map(|k| (near[k] - far[k]) * (near[k] - far[k])).sum();
+            // how well colour tells the sides apart: their difference against the far side's own
+            // texture (tan legs in tan grass: not at all; a horn against the sky: well)
+            let trust =
+                if side[0][0] > 1e-6 && side[1][0] > 1e-6 { smooth01(DEPTH_SEPARATE.0, DEPTH_SEPARATE.1, apart / (far_var + 1e-4)) } else { 0.0 };
+            let (mut acc, mut wsum) = (0.0f32, 0.0f32);
+            for (ws, c, u, value) in samples {
+                let dc: f32 = (0..3).map(|t| (p[t] - c[t]) * (p[t] - c[t])).sum();
+                // a sample in the map's own soft band (half way between its sides) says little
+                let sure = (2.0 * u - 1.0).abs().max(DEPTH_UNSURE);
+                let wt = sure * sure * ws * (-dc / (2.0 * DEPTH_COLOUR * DEPTH_COLOUR)).exp();
+                acc += wt * value;
+                wsum += wt;
+            }
+            let steered = if wsum > 1e-6 && acc.is_finite() { (acc / wsum).clamp(lo, hi) } else { r };
+            let v_out = r + (steered - r) * trust;
+            // (marked as on an edge by its sign: smoothed below, and only there)
+            *v = -v_out - 1.0;
+        }
+    });
+    // the edge antialiased: each pixel decided alone leaves stair-steps, and lone specks of the
+    // background that happen to look like the subject
+    let on_edge = |v: f32| v < 0.0;
+    let value = |v: f32| if on_edge(v) { -v - 1.0 } else { v };
+    let plain = Plane { width: w, height: h, data: out.data.iter().map(|v| value(*v)).collect() };
+    let soft = lightcraft_raster::blur::gaussian(&plain, DEPTH_AA);
+    for ((v, p), s) in out.data.iter_mut().zip(&plain.data).zip(&soft.data) {
+        *v = if on_edge(*v) { *s } else { *p };
+    }
+    out
+}
+
+/// Smoothstep of `x` from `e0` to `e1`.
+fn smooth01(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    if t.is_finite() { t * t * (3.0 - 2.0 * t) } else { 0.0 }
+}
+
+/// [`depth_plane`]: how far around a pixel it looks, in the map's cells,
+const DEPTH_REACH: usize = 2;
+/// ... how many samples it takes on each side along each axis,
+const DEPTH_SAMPLES: usize = 6;
+/// ... how far apart the map's values there must be for a pixel to be on an edge,
+const DEPTH_EDGE: f32 = 0.02;
+/// ... the separation of the two sides' colours (their difference squared over the far side's
+/// variance) below which colour is not trusted at all, and above which fully,
+const DEPTH_SEPARATE: (f32, f32) = (1.0, 6.0);
+/// ... the least weight of a sample half way across the map's soft edge,
+const DEPTH_UNSURE: f32 = 0.1;
+/// ... the spatial falloff (cells, Gaussian sigma)
+const DEPTH_SPACE: f32 = 1.0;
+/// ... and the colour falloff (perceptual RGB, the square root of linear, Gaussian sigma).
+const DEPTH_COLOUR: f32 = 0.04;
+/// ... and how much its edges are smoothed (output pixels, Gaussian sigma).
+const DEPTH_AA: f32 = 1.0;
 
 /// A decoded [`SegMask`]: its logits and the normalized rectangle they cover.
 pub struct SegGrid {
@@ -354,9 +509,32 @@ impl SegGrid {
         top * (1.0 - ty) + bot * ty
     }
 
+    /// The rectangle of the photo the grid covers (normalized).
+    pub(crate) fn rect(&self) -> [f64; 4] {
+        self.r
+    }
+
+    /// A grid over the same rectangle holding `depths` (0..1, row by row) instead, read back by
+    /// [`SegGrid::depths`] and [`depth_plane`] as this one's depths are.
+    pub(crate) fn with_depths(&self, depths: &[f32]) -> SegGrid {
+        let logits = depths.iter().map(|d| (d.clamp(0.0, 1.0) - 0.5) * lightcraft_develop::DEPTH_SPAN).collect();
+        SegGrid { logits, side: self.side, r: self.r }
+    }
+
+    /// The map's depths (0 nearest … 1 farthest), row by row, and its side.
+    pub(crate) fn depths(&self) -> (usize, Vec<f32>) {
+        (self.side, self.logits.iter().map(|l| SegMask::depth_of(*l)).collect())
+    }
+
+    /// Output pixels per grid row and along the photo's long edge (the photo as shot, uncropped).
+    pub(crate) fn row_and_long_px(&self, frame: &Frame, w: usize) -> (f64, f64) {
+        let px = frame.px_per_long(w) / frame.ow.max(frame.oh).max(1e-9);
+        ((self.r[3] - self.r[1]) * frame.oh * px / self.side.max(1) as f64, frame.ow.max(frame.oh) * px)
+    }
+
     /// Output pixels per grid cell (the longer side of a cell: the grid is square over a
     /// rectangle).
-    fn cell_px(&self, frame: &Frame, w: usize) -> f64 {
+    pub(crate) fn cell_px(&self, frame: &Frame, w: usize) -> f64 {
         let px = frame.px_per_long(w) / frame.ow.max(frame.oh).max(1e-9);
         ((self.r[2] - self.r[0]) * frame.ow).max((self.r[3] - self.r[1]) * frame.oh) * px / self.side.max(1) as f64
     }

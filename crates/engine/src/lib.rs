@@ -29,6 +29,7 @@ pub mod crs;
 pub mod crs_masks;
 pub mod demo;
 pub mod denoise;
+pub mod depth;
 pub mod devices;
 pub mod disk_space;
 pub mod display;
@@ -75,6 +76,7 @@ pub mod print_pdf;
 pub mod profile_refs;
 pub mod proof;
 pub(crate) mod read_file;
+pub mod rebuild;
 pub mod relocate;
 pub mod rename;
 pub mod segment;
@@ -866,6 +868,16 @@ impl Session {
         self.commits
     }
 
+    /// Whether there is a step to redo (the current state was reached by undoing).
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// The label of the step Undo would take back.
+    pub fn undo_label(&self) -> Option<&str> {
+        self.undo.last().map(|e| e.label.as_str())
+    }
+
     pub fn merge_undo(&mut self, n: usize, label: &str) {
         if n < 2 || n > self.undo.len() {
             return;
@@ -1219,6 +1231,8 @@ impl Session {
     pub fn develop_op(&self, id: PhotoId, settings: DevelopSettings, label: &str) -> Option<Op> {
         self.catalog.photo(id)?;
         let mut settings = settings;
+        // Relight's ambient follows the lights, whatever edit moved or removed one
+        crate::cmd::relight::sync_ambient(&mut settings);
         // old masks (on the corrected frame) go onto the photo, from the frame they were drawn on:
         // masks this edit kept, under the photo's settings before it (a geometry edit then moves
         // the photo, not them); masks it brought in (paste, sync, a preset, a history step, a
@@ -1241,6 +1255,13 @@ impl Session {
                     lightcraft_pipeline::mask_space::turn(m, t);
                 }
             }
+        }
+        // Lens Blur's depth map lives on the oriented photo too
+        if let (Some(t), Some(b)) = (turn, before.as_ref())
+            && settings.lens_blur.depth.is_some()
+            && settings.lens_blur.depth == b.lens_blur.depth
+        {
+            lightcraft_pipeline::mask_space::turn_seg(&mut settings.lens_blur.depth, t);
         }
         let settings = Arc::new(settings);
         let step = lightcraft_catalog::HistoryStep { label: label.into(), settings: settings.clone() };

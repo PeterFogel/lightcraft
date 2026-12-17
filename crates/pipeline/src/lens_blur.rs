@@ -48,6 +48,10 @@ const SHAPE_FEATHER: f64 = 40.0;
 const DISTANCE_CELLS: usize = 384;
 /// Disc blurs the per-pixel circle of confusion is interpolated between.
 const LEVELS: usize = 4;
+/// Most levels [`blur_by_depth`] uses.
+const DEPTH_LEVELS: usize = 8;
+/// Smallest radius (output pixels) of [`blur_by_depth`]'s levels.
+const MIN_LEVEL_PX: f32 = 1.0;
 /// Radius, in grid cells, a level's disc blur works at.
 const DISC_CELLS: f32 = 8.0;
 /// Most cells a level's grid holds (bounds the memory of a full-size export).
@@ -118,7 +122,13 @@ fn boost_of(b: f64) -> f32 {
 /// The farthest any lens blur of `s` reads (output pixels): the global one's (its blur, and how far
 /// it looks for the focus) or a mask's.
 pub fn reach_px(s: &DevelopSettings, px_per_long: f64) -> f32 {
-    let global = radius_px(s, px_per_long) + transition_px(s, px_per_long);
+    let global = radius_px(s, px_per_long)
+        + match s.lens_blur.depth.as_ref().filter(|_| active(s)) {
+            // by depth, the focus is found in the map, not by distance: the margin is what the
+            // map's colour-steered edges and [`edge_detail`] read around a pixel
+            Some(d) => (((EDGE_REACH + 1.0) as f64 * px_per_long / d.side.max(1) as f64) as f32).max(MIN_EDGE_REACH + 2.0),
+            None => transition_px(s, px_per_long),
+        };
     blurring_masks(s).map(|m| mask_radius_px(m, px_per_long) + transition_of(m.adjust.lens_blur_transition, px_per_long)).fold(global, f32::max)
 }
 
@@ -333,7 +343,31 @@ pub fn apply_with(
     let at = |v: f64| if v.is_finite() && v > 0.0 { v.round() as usize } else { 0 };
     let origin = frame.view.map_or((0, 0), |v| (at(v.x), at(v.y)));
     let r = radius_px(s, px_per_long);
-    if r >= 0.5 {
+    if r >= 0.5
+        && let Some((mut sigma, cell, r)) = crate::timed("lens blur depth", || depth_coc(img, s, frame, mattes, r))
+    {
+        snap_depth_edges(&mut sigma, w, h, ((cell / 2.0).round() as usize).max(SNAP_REACH));
+        let coc: Vec<f32> = sigma.iter().map(|v| v.abs()).collect();
+        let behind: Vec<bool> = sigma.iter().map(|v| *v > 0.0).collect();
+        // fine detail past the depth map's edge (stray hairs) goes back over the blur
+        let reach = (EDGE_REACH * cell).max(MIN_EDGE_REACH);
+        let detail = crate::timed("lens blur edge detail", || edge_detail(img, &coc, reach, &behind));
+        let sharp = detail.as_ref().map(|_| img.clone());
+        blur_by_depth(img, &sigma, r, boost_of(s.lens_blur.boost), origin);
+        if let (Some(keep), Some(sharp)) = (detail, sharp) {
+            crate::for_rows(&mut img.data, w, |y, row| {
+                for (x, px) in row.iter_mut().enumerate() {
+                    let i = y * w + x;
+                    let k = keep.data.get(i).copied().unwrap_or(0.0);
+                    if k > 0.0
+                        && let Some(o) = sharp.data.get(i)
+                    {
+                        *px = std::array::from_fn(|c| px[c] + (o[c] - px[c]) * k);
+                    }
+                }
+            });
+        }
+    } else if r >= 0.5 {
         let focus = crate::timed("lens blur focus", || focus_with(img, s, frame, mattes, subject));
         if focus.data.len() == img.data.len() {
             // the blur grows with the distance from what is in focus, as with depth
@@ -373,6 +407,381 @@ pub fn apply_with(
         blur(img, &coc, r, boost_of(a.lens_blur_boost), origin);
     }
 }
+
+/// How much faster or slower than the virtual lens's the blur grows with depth, at Transition 0
+/// and 100 (the divisor of its growth: at the default 50 it is 1, the lens's own).
+const DEPTH_GROWTH: (f32, f32) = (0.15, 1.85);
+
+/// The virtual lens's aperture (entrance pupil) diameter at Blur Amount 50, in metres: about a
+/// 200 mm lens at f/2.8 (or a 135 mm at f/2), a shallower focus than most photos have but one a
+/// real lens gives, so the default stays natural. It grows with the square of the amount
+/// (Amount 100: four times as wide, a long sports lens's).
+const APERTURE: f64 = 0.07;
+/// The height of the camera above the ground the scene's scale is read from ([`depth_scale`]): a
+/// standing photographer's.
+const CAMERA_HEIGHT: f64 = 1.6;
+/// Without a ground to read the scale from: how wide the photo's long edge is taken to be at the
+/// scene's nearest depth, in metres.
+const NEAR_FIELD: f64 = 2.0;
+/// Without a ground ([`depth_scale`]): the virtual lens's aperture at Blur Amount 50, in metres,
+/// about an 85 mm portrait lens at f/1.8.
+const NEAR_APERTURE: f64 = 0.047;
+/// [`depth_scale`]: the least share of the map that must be ground for its slope to be trusted.
+const GROUND_SHARE: f32 = 0.05;
+
+/// How large a circle of confusion one unit of depth (the whole map's range) is, as a radius in
+/// output pixels per metre of aperture: the lens equation needs the scene's real size, which a
+/// relative depth map does not have.
+///
+/// A lens of aperture `D` focused at distance `s` renders a point at distance `z` as a disc of
+/// diameter `D · |1/z − 1/s| · s / W(s)` of the frame, `W(s)` the width of the scene the frame
+/// spans at `s`. The map is linear in `1/z`, so the disc grows linearly with the map's depth
+/// difference, by a factor that depends only on how many metres a pixel spans somewhere.
+/// The ground gives that: for a camera `h` above a level ground, the ground's inverse depth grows
+/// linearly down the picture, and one pixel row of it is `h` over the scene's width there. So a
+/// depth difference worth `n` rows of ground is a disc `n · D / h` pixels across, whatever the
+/// focal length or the map's unknown scale and offset.
+///
+/// Returns the radius per unit of depth per metre of [`APERTURE`] (pixels), from the ground's
+/// slope where the map has a ground ([`GROUND_SHARE`]), else from [`NEAR_FIELD`] and with a
+/// portrait lens's smaller aperture ([`NEAR_APERTURE`]: a scene without a ground is a close one,
+/// a portrait or a detail, often shot with a shallow focus already).
+fn depth_scale(grid: &masks::SegGrid, frame: &Frame, w: usize) -> f64 {
+    let (row_px, long_px) = grid.row_and_long_px(frame, w);
+    let near = 0.5 * long_px / NEAR_FIELD;
+    let fallback = near * NEAR_APERTURE / APERTURE;
+    let (side, d) = grid.depths();
+    const K: usize = 4;
+    let n = side / K;
+    if n < 8 || d.len() < side * side {
+        return fallback;
+    }
+    // nearness (1 nearest), on a grid coarse enough to smooth the map's noise
+    let mut q = vec![0f32; n * n];
+    for (i, v) in q.iter_mut().enumerate() {
+        let (cx, cy) = (i % n, i / n);
+        let mut sum = 0.0;
+        for y in cy * K..(cy + 1) * K {
+            for x in cx * K..(cx + 1) * K {
+                sum += 1.0 - d[y * side + x];
+            }
+        }
+        *v = sum / (K * K) as f32;
+    }
+    // ground: nearer downwards, steadily (a plane), and not sideways (a wall)
+    let mut slopes = Vec::new();
+    for y in 1..n - 1 {
+        for x in 1..n - 1 {
+            let c = q[y * n + x];
+            let gy = (q[(y + 1) * n + x] - q[(y - 1) * n + x]) / 2.0;
+            let gx = (q[y * n + x + 1] - q[y * n + x - 1]) / 2.0;
+            let bend = (q[(y + 1) * n + x] + q[(y - 1) * n + x] - 2.0 * c).abs();
+            if c > 0.02 && c < 0.98 && gy > 0.002 && gx.abs() < 0.5 * gy && bend < 0.5 * gy {
+                slopes.push(gy);
+            }
+        }
+    }
+    let share = slopes.len() as f32 / ((n - 2) * (n - 2)) as f32;
+    slopes.sort_by(f32::total_cmp);
+    let at = |p: f32| slopes.get(((slopes.len().saturating_sub(1)) as f32 * p) as usize).copied().unwrap_or(0.0);
+    let (lo, mid, hi) = (at(0.25), at(0.5), at(0.75));
+    let ground = share >= GROUND_SHARE && mid > 0.0 && (hi - lo) < mid;
+    let scale = if ground {
+        // nearness per output pixel row
+        let per_px = f64::from(mid) / K as f64 / row_px.max(1e-9);
+        0.5 / CAMERA_HEIGHT / per_px
+    } else {
+        fallback
+    };
+    if scale.is_finite() { scale.clamp(near / 8.0, near * 8.0) } else { fallback }
+}
+
+/// With a depth map ([`lightcraft_develop::LensBlur::depth`]): each pixel's circle of confusion
+/// (−1..1 of the returned radius: below 0 in front of the focus, above 0 behind it) from its
+/// distance in depth from the focal plane (`focal_distance` ± `focal_range` / 2), growing in step
+/// with it as a lens's does, at the size a real lens of Blur Amount's aperture would give it in
+/// this scene ([`depth_scale`]; never more than `cap`, the amount's radius without a map). Its
+/// edges are snapped to the photo's (the map is coarser than the photo). A chosen In Focus mask
+/// (e.g. the subject Find Subject selected) stays sharp whatever its depth, then the Focus and
+/// Blur brushes have the last word. Also returns the map's cell size and the radius in output
+/// pixels. `None` without a map.
+fn depth_coc(img: &Rgb32f, s: &DevelopSettings, frame: &Frame, mattes: Option<&Mattes>, cap: f32) -> Option<(Vec<f32>, f32, f32)> {
+    let b = &s.lens_blur;
+    let grid = masks::SegGrid::new(b.depth.as_ref()?)?;
+    let (w, h) = (img.width, img.height);
+    let view = frame;
+    // (the map lives on the photo as shot, as a mask's coordinates do)
+    let frame = &*frame.for_mask(true);
+    let pct = |v: f64| if v.is_finite() { (v / 100.0).clamp(0.0, 1.0) as f32 } else { 0.0 };
+    let (focal, half) = (pct(b.focal_distance), pct(b.focal_range) / 2.0);
+    let t = pct(b.transition);
+    let growth = DEPTH_GROWTH.0 + (DEPTH_GROWTH.1 - DEPTH_GROWTH.0) * t;
+    let aperture = APERTURE * (b.amount.clamp(0.0, 100.0) / 50.0).powi(2);
+    // the radius a depth difference of the whole map's range gets, and the largest drawn
+    let full = (depth_scale(&grid, frame, w) * aperture) as f32 / growth;
+    let r = full.min(cap);
+    if !r.is_finite() || r < 0.25 {
+        return Some((vec![0.0; w * h], grid.cell_px(frame, w) as f32, 0.0));
+    }
+    let log_l = img.map(crate::local::log_lum);
+    // signed: in front of the focus below 0, behind it above (shifted by 1 for the map's edges,
+    // which take values of 0 and up)
+    let signed = |d: f32| (((d - focal).abs() - half).max(0.0) * full / r).min(1.0) * if d < focal { -1.0 } else { 1.0 };
+    let mut sigma = masks::depth_plane(&grid, frame, w, h, img, |d| 1.0 + signed(d));
+    sigma.data.iter_mut().for_each(|v| *v -= 1.0);
+    // what the photo has blurred already (shot with a shallow focus) is not blurred again
+    crate::timed("lens blur existing", || less_existing_blur(img, &mut sigma.data, r));
+    let cell = grid.cell_px(frame, w);
+    let scale = |sigma: &mut Plane, by: &Plane| sigma.data.iter_mut().zip(&by.data).for_each(|(c, k)| *c *= 1.0 - k.clamp(0.0, 1.0));
+    if let Some(mask) = focus_mask(s) {
+        let keep = masks::evaluate_one(mask, view, w, h, img, &log_l, s.light.exposure as f32, mattes);
+        scale(&mut sigma, &keep);
+    }
+    // (the brushes live where Lens Blur's own brushes do, on the view, as without a depth map)
+    let brush = |strokes: &[BrushStroke]| {
+        (!strokes.is_empty()).then(|| masks::shape_alpha(&MaskShape::Brush { strokes: strokes.to_vec() }, view, w, h, img, &log_l, 0.0, mattes))
+    };
+    if let Some(f) = brush(&b.focus_strokes) {
+        scale(&mut sigma, &f);
+    }
+    if let Some(bl) = brush(&b.blur_strokes) {
+        // (blurred as what lies behind, where the map has it in focus)
+        sigma.data.iter_mut().zip(&bl.data).for_each(|(c, b)| *c = c.signum() * c.abs().max(b.clamp(0.0, 1.0)));
+    }
+    Some((sigma.data.into_iter().map(|c| if c.is_finite() { c.clamp(-1.0, 1.0) } else { 0.0 }).collect(), cell as f32, r))
+}
+
+/// [`less_existing_blur`]: the two Gaussian blurs its measure compares, as shares of the full
+/// blur's radius (the finer at least a pixel), and the largest blur it reads, as a multiple of the
+/// coarser,
+const EXISTING_SCALES: (f32, f32, f32) = (1.0 / 16.0, 3.0 / 16.0, 3.0);
+/// ... the least edge contrast it reads (gradient of the square root of luminance per pixel, at
+/// the coarser scale),
+const EXISTING_EDGE: f32 = 0.003;
+/// ... how many bins of circle of confusion it pools the edges in, and the least edges a bin
+/// needs to be read.
+const EXISTING_BINS: usize = 33;
+const EXISTING_EDGES: usize = 30;
+
+/// Takes off each pixel's circle of confusion (`sigma`, signed, of radius `r` pixels) the blur the
+/// photo already has there, so a photo shot with a shallow focus is not blurred twice. Blurs add
+/// up as squares (a disc of radius ρ is about a Gaussian of sigma ρ / 2), so a pixel keeps
+/// `√(σ² − e²)` of its circle, `e` the existing defocus at its depth.
+///
+/// The existing blur is read at the photo's edges, at two scales of Gaussian blur `s1 < s2`
+/// ([`EXISTING_SCALES`]; both above the pixel noise, which stays sharp in a defocused part): the
+/// steepest gradient across an edge already blurred by `σ` is `∝ 1 / √(σ² + s²)` at scale `s`, so
+/// the ratio `R` of the two gives `σ² = (s2² − R² s1²) / (R² − 1)`. The edges (the strongest
+/// gradients around, at the coarser scale) are pooled by their circle of confusion (so by depth,
+/// on either side of the focus) and each pool read as its median, less the sharpest pool's (the
+/// lens's own softness, not defocus).
+fn less_existing_blur(img: &Rgb32f, sigma: &mut [f32], r: f32) {
+    let (w, h) = (img.width, img.height);
+    if sigma.len() != w * h || w < 5 || h < 5 || r.is_nan() || r <= 0.0 {
+        return;
+    }
+    let s1 = (r * EXISTING_SCALES.0).max(1.0);
+    let s2 = s1 * EXISTING_SCALES.1 / EXISTING_SCALES.0;
+    let most = s2 * EXISTING_SCALES.2;
+    let lum = Plane { width: w, height: h, data: img.data.iter().map(|c| lightcraft_color::luminance_2020(*c).max(0.0).sqrt()).collect() };
+    let grad = |p: &Plane| {
+        let mut g = Plane::new(w, h);
+        crate::for_rows(&mut g.data, w, |y, row| {
+            if y == 0 || y + 1 >= h {
+                return;
+            }
+            for (x, v) in row.iter_mut().enumerate().take(w - 1).skip(1) {
+                let at = |x: usize, y: usize| p.data[y * w + x];
+                let (gx, gy) = ((at(x + 1, y) - at(x - 1, y)) / 2.0, (at(x, y + 1) - at(x, y - 1)) / 2.0);
+                *v = (gx * gx + gy * gy).sqrt();
+            }
+        });
+        g
+    };
+    let (g1, g2) = (grad(&lightcraft_raster::blur::gaussian(&lum, s1)), grad(&lightcraft_raster::blur::gaussian(&lum, s2)));
+    let bin = |s: f32| (((s.clamp(-1.0, 1.0) + 1.0) / 2.0 * (EXISTING_BINS - 1) as f32).round() as usize).min(EXISTING_BINS - 1);
+    let mut pools: Vec<Vec<f32>> = vec![Vec::new(); EXISTING_BINS];
+    for y in 2..h - 2 {
+        for x in 2..w - 2 {
+            let i = y * w + x;
+            let g = g2.data[i];
+            // an edge's centre: a gradient strong enough, the strongest around
+            if g < EXISTING_EDGE || [i - 1, i + 1, i - w, i + w].iter().any(|&j| g2.data[j] > g) {
+                continue;
+            }
+            let ratio = g1.data[i] / g;
+            let r2 = ratio * ratio;
+            let e = if r2 <= 1.0 + 1e-4 { most } else { ((s2 * s2 - r2 * s1 * s1) / (r2 - 1.0)).max(0.0).sqrt().min(most) };
+            pools[bin(sigma[i])].push(e);
+        }
+    }
+    let mut med: Vec<Option<f32>> = pools
+        .iter_mut()
+        .map(|p| {
+            (p.len() >= EXISTING_EDGES).then(|| {
+                p.sort_by(f32::total_cmp);
+                p[p.len() / 2]
+            })
+        })
+        .collect();
+    let Some(sharpest) = med.iter().flatten().copied().reduce(f32::min) else { return };
+    // the defocus of each pool, as a share of the full circle (a disc's radius, twice its sigma)
+    for m in med.iter_mut().flatten() {
+        *m = 2.0 * (*m * *m - sharpest * sharpest).max(0.0).sqrt() / r;
+    }
+    // pools without enough edges take their neighbours' on the same side of the focus (none: no
+    // blur of its own)
+    let centre = EXISTING_BINS / 2;
+    let filled: Vec<f32> = (0..EXISTING_BINS)
+        .map(|k| {
+            if let Some(v) = med[k] {
+                return v;
+            }
+            let side = |j: usize| (j < centre) == (k < centre) || j == centre;
+            let below = (0..k).rev().find(|j| side(*j) && med[*j].is_some());
+            let above = (k + 1..EXISTING_BINS).find(|j| side(*j) && med[*j].is_some());
+            match (below, above) {
+                (Some(a), Some(b)) => {
+                    let t = (k - a) as f32 / (b - a) as f32;
+                    med[a].unwrap_or(0.0) * (1.0 - t) + med[b].unwrap_or(0.0) * t
+                }
+                (Some(a), None) => med[a].unwrap_or(0.0),
+                (None, Some(b)) => med[b].unwrap_or(0.0),
+                (None, None) => 0.0,
+            }
+        })
+        .collect();
+    let at = |s: f32| {
+        let f = (s.clamp(-1.0, 1.0) + 1.0) / 2.0 * (EXISTING_BINS - 1) as f32;
+        let (k, t) = (f.floor() as usize, f - f.floor());
+        let a = filled[k.min(EXISTING_BINS - 1)];
+        let b = filled[(k + 1).min(EXISTING_BINS - 1)];
+        a + (b - a) * t
+    };
+    for s in sigma.iter_mut() {
+        let e = at(*s);
+        if e > 0.0 {
+            *s = s.signum() * (*s * *s - e * e).max(0.0).sqrt();
+        }
+    }
+}
+
+/// [`snap_depth_edges`]: the least reach (output pixels) ...
+const SNAP_REACH: usize = 2;
+/// ... and how far apart (in circle of confusion) the two sides must be for a pixel to be on an edge.
+const SNAP_STEP: f32 = 0.08;
+
+/// Each pixel on a depth edge (where the circle of confusion around it, within `reach` px, spans
+/// more than [`SNAP_STEP`]) takes the side's value it is nearer to: a pixel half way between a
+/// subject and the background behind it (the map's soft edge, or an edge pixel that is half of
+/// each) is at neither depth, and blurred at a depth between them it would spread the subject's
+/// colour over the background as a halo.
+fn snap_depth_edges(sigma: &mut [f32], w: usize, h: usize, reach: usize) {
+    if sigma.len() != w * h || w == 0 || h == 0 {
+        return;
+    }
+    // the least and the most within `reach` along rows (`dx` 1) or columns (`dx` 0)
+    let along = |src: &[f32], pick: fn(f32, f32) -> f32, rows: bool| -> Vec<f32> {
+        let mut out = vec![0f32; src.len()];
+        crate::for_rows(&mut out, w, |y, row| {
+            for (x, o) in row.iter_mut().enumerate() {
+                *o = if rows {
+                    src[y * w + x.saturating_sub(reach)..=y * w + (x + reach).min(w - 1)].iter().copied().fold(src[y * w + x], pick)
+                } else {
+                    (y.saturating_sub(reach)..=(y + reach).min(h - 1)).map(|t| src[t * w + x]).fold(src[y * w + x], pick)
+                };
+            }
+        });
+        out
+    };
+    let lo = along(&along(sigma, f32::min, true), f32::min, false);
+    let hi = along(&along(sigma, f32::max, true), f32::max, false);
+    for ((v, l), u) in sigma.iter_mut().zip(&lo).zip(&hi) {
+        if u - l > SNAP_STEP {
+            *v = if *v - l < u - *v { *l } else { *u };
+        }
+    }
+}
+
+/// How far past the depth map's edge [`edge_detail`] looks, in the map's cells (its coarseness).
+const EDGE_REACH: f32 = 2.0;
+/// ... and at least this many output pixels.
+const MIN_EDGE_REACH: f32 = 3.0;
+
+/// Fine detail on the sharp side of a depth edge that the depth map is too coarse to see (stray
+/// hairs, a mane, twigs): how much of each pixel near the edge (within `reach` px) is the colour
+/// of what is in focus there rather than the background's, each pixel taken as a mix of the two
+/// local colours (their means on either side of the edge, `reach` wide). 0 where nothing is
+/// added: the in-focus side, the far background, what lies in front of the focus (`behind` false:
+/// a blurred foreground has no sharp strands over it), and where both sides look alike. `None` when the
+/// photo has no such edge.
+fn edge_detail(img: &Rgb32f, coc: &[f32], reach: f32, behind: &[bool]) -> Option<Plane> {
+    use lightcraft_raster::blur::gaussian;
+    let (w, h) = (img.width, img.height);
+    if coc.len() != w * h || !reach.is_finite() {
+        return None;
+    }
+    let (sure_sharp, sure_blur) = (EDGE_SURE, 1.0 - EDGE_SURE);
+    if !coc.iter().any(|c| *c < sure_sharp) || !coc.iter().any(|c| *c > sure_blur) {
+        return None;
+    }
+    // compared on a perceptual scale, so dark hair over a dark background still differs
+    let look = |c: [f32; 3]| c.map(|v| if v.is_finite() { v.max(0.0).sqrt() } else { 0.0 });
+    let side = |keep: &dyn Fn(f32) -> bool| {
+        let weight = Plane { width: w, height: h, data: coc.iter().map(|c| f32::from(u8::from(keep(*c)))).collect() };
+        let mut colour = img.map(look);
+        colour.data.iter_mut().zip(&weight.data).for_each(|(c, k)| *c = c.map(|v| v * k));
+        let square = colour.map(|c| c.map(|v| v * v));
+        (gaussian(&weight, reach), gaussian(&colour, reach), gaussian(&square, reach))
+    };
+    let (fw, fc, _) = side(&|c| c < sure_sharp);
+    let (bw, bc, bsq) = side(&|c| c > sure_blur);
+    let mut keep = Plane::new(w, h);
+    crate::for_rows(&mut keep.data, w, |y, row| {
+        for (x, k) in row.iter_mut().enumerate() {
+            let i = y * w + x;
+            let (c, nf, nb) = (coc[i], fw.data[i], bw.data[i]);
+            if c < sure_sharp || nf < EDGE_NEAR || nb < EDGE_NEAR || !behind.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            let (f, b) = (fc.data[i].map(|v| v / nf), bc.data[i].map(|v| v / nb));
+            let p = look(img.data[i]);
+            let d: [f32; 3] = std::array::from_fn(|j| f[j] - b[j]);
+            let n2: f32 = d.iter().map(|v| v * v).sum();
+            if n2 <= f32::EPSILON {
+                continue;
+            }
+            let a = ((0..3).map(|j| (p[j] - b[j]) * d[j]).sum::<f32>() / n2).clamp(0.0, 1.0);
+            // trusted where the two sides differ clearly, more than the background's own texture
+            // does (a strand against grass of its colour is not told from a blade of grass), and
+            // the sharp side is near
+            let b_var: f32 = (0..3).map(|j| (bsq.data[i][j] / nb - b[j] * b[j]).max(0.0)).sum();
+            let trust = n2 / (n2 + EDGE_CONTRAST) * smooth(EDGE_SEPARATE.0, EDGE_SEPARATE.1, n2 / (b_var + 1e-4)) * smooth(EDGE_NEAR, 0.25, nf);
+            let v = smooth(0.35, 0.9, a) * trust;
+            // only what the blur would take away
+            *k = if v.is_finite() { (v - (1.0 - c)).max(0.0) / c.max(1e-3) } else { 0.0 };
+            *k = k.clamp(0.0, 1.0);
+        }
+    });
+    // a strand is a line: a lone pixel that looks like the subject (a dark blade of grass by a
+    // dark leg) stays blurred
+    let around = gaussian(&keep, 1.0);
+    keep.data.iter_mut().zip(&around.data).for_each(|(k, a)| *k *= smooth(EDGE_LONE.0, EDGE_LONE.1, *a));
+    Some(keep)
+}
+
+/// [`edge_detail`]: a pixel this far from 0 (1) counts as surely sharp (blurred).
+const EDGE_SURE: f32 = 0.1;
+/// ... the least share of either side within reach for a pixel to be on an edge.
+const EDGE_NEAR: f32 = 0.02;
+/// ... the squared colour difference (perceptual RGB) at which the two sides are trusted half.
+const EDGE_CONTRAST: f32 = 0.02;
+/// ... the two sides' colour difference over the background's variance below which nothing is
+/// added, and above which fully.
+const EDGE_SEPARATE: (f32, f32) = (2.0, 8.0);
+/// ... the neighbourhood share (Gaussian, 1 px) below which a pixel counts as lone, and above which
+/// as part of a strand.
+const EDGE_LONE: (f32, f32) = (0.15, 0.35);
 
 /// How much of the full blur each pixel gets for its distance from the focus: [`EDGE_BLUR`] at
 /// the focus's edge, growing smoothly to all of it `d` pixels away.
@@ -487,17 +896,29 @@ fn transition_ramp(focus: &Plane, d: f32, px_per_long: f64, origin: (usize, usiz
 /// coarse grids line up with the whole render's.
 fn blur(img: &mut Rgb32f, coc: &[f32], r: f32, boost: f32, origin: (usize, usize)) {
     let w = img.width;
+    if r.is_nan() || r <= 0.0 {
+        return;
+    }
+    let radii: Vec<f32> = (1..=LEVELS).map(|k| r * k as f32 / LEVELS as f32).collect();
     // highlights brightened before they are spread (the bokeh), the rest as it is
     let gain = |c: [f32; 3]| 1.0 + BOOST_GAIN * boost * smooth(0.5, 1.0, lightcraft_color::luminance_2020(c));
-    let levels: Vec<Level> = (1..=LEVELS).map(|k| crate::timed("lens blur level", || level(img, coc, k, r, &gain, origin))).collect();
-    // each pixel between the two levels around its circle of confusion (level 0: the image)
+    // a pixel counts in a level when its own circle of confusion reaches it
+    let share = |k: usize| radii.get(k).map_or(0.0, |v| v / r);
+    let levels: Vec<Level> = (0..radii.len())
+        .map(|k| {
+            let lo = if k == 0 { 0.0 } else { share(k - 1) };
+            crate::timed("lens blur level", || level(img, coc, radii[k], (lo, share(k)), &gain, origin))
+        })
+        .collect();
     let src = img.clone();
     crate::for_rows(&mut img.data, w, |y, row| {
         for (x, px) in row.iter_mut().enumerate() {
             let i = y * w + x;
-            let t = coc.get(i).copied().unwrap_or(0.0) * LEVELS as f32;
-            let k = (t.floor().max(0.0) as usize).min(LEVELS - 1);
-            let fr = (t - k as f32).clamp(0.0, 1.0);
+            let rho = (coc.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0)) * r;
+            // the levels around: k (0 = the image) and k + 1
+            let k = radii.iter().take_while(|v| **v <= rho).count().min(radii.len() - 1);
+            let (r0, r1) = (if k == 0 { 0.0 } else { radii[k - 1] }, radii[k]);
+            let fr = if r1 <= r0 { 1.0 } else { ((rho - r0) / (r1 - r0)).clamp(0.0, 1.0) };
             let at = |k: usize| match k {
                 0 => src.data.get(i).copied().unwrap_or(*px),
                 k => levels.get(k - 1).map_or(*px, |l| l.sample(x, y)),
@@ -506,6 +927,168 @@ fn blur(img: &mut Rgb32f, coc: &[f32], r: f32, boost: f32, origin: (usize, usize
             *px = std::array::from_fn(|c| a[c] + (b[c] - a[c]) * fr);
         }
     });
+}
+
+/// [`blur`] for a circle of confusion that grows with depth ([`depth_coc`]), signed: `sigma` is
+/// negative in front of the focus and positive behind it (−1..1, times `r` the radius in pixels).
+///
+/// The photo is cut into layers by depth, whose blur radii halve from `r` down to about a pixel
+/// ([`MIN_LEVEL_PX`], at most [`DEPTH_LEVELS`] of them on either side of the focus), each pixel
+/// shared between the two layers around its own radius (by the logarithm of the radius, so a
+/// slightly out-of-focus pixel is a slightly blurred one). Each layer is blurred on its own, with
+/// its coverage, and the layers are laid over each other, the nearer ones hiding the farther, as a
+/// lens sees them: what is nearer and out of focus spreads its soft edge over what lies behind it
+/// (a blurred foreground over the subject, a blurred subject over the background), while the
+/// background never bleeds into what is in front of it. Where a nearer layer hid what lies behind
+/// it, the farther layer's own neighbourhood fills in.
+fn blur_by_depth(img: &mut Rgb32f, sigma: &[f32], r: f32, boost: f32, origin: (usize, usize)) {
+    let w = img.width;
+    if sigma.len() != img.data.len() || r.is_nan() || r <= 0.0 {
+        return;
+    }
+    let mut radii = vec![r];
+    while radii.len() < DEPTH_LEVELS && radii[0] / 2.0 >= MIN_LEVEL_PX {
+        radii.insert(0, radii[0] / 2.0);
+    }
+    let l = radii.len();
+    // the layers, farthest first: +l .. +1 (behind the focus), 0 (in focus), −1 .. −l (in front)
+    let layer = |k: isize| -> usize { (l as isize - k) as usize };
+    // the two layers a pixel is shared between, and the share of the second
+    let split = |s: f32| -> (usize, usize, f32) {
+        let s = if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 };
+        let sign = if s < 0.0 { -1 } else { 1 };
+        let rho = s.abs() * r;
+        let k = radii.iter().take_while(|v| **v <= rho).count();
+        if k >= l {
+            return (layer(sign * l as isize), layer(sign * l as isize), 0.0);
+        }
+        let (r0, r1) = (if k == 0 { 0.0 } else { radii[k - 1] }, radii[k]);
+        let t = if k == 0 { rho / r1 } else { ((rho.max(r0) / r0).ln() / (r1 / r0).ln()).clamp(0.0, 1.0) };
+        (layer(sign * k as isize), layer(sign * (k as isize + 1)), t.clamp(0.0, 1.0))
+    };
+    let parts: Vec<(u16, u16, f32)> = sigma
+        .iter()
+        .map(|v| {
+            let (a, b, t) = split(*v);
+            (a as u16, b as u16, t)
+        })
+        .collect();
+    let share = |i: usize, j: usize| -> f32 {
+        let Some(&(a, b, t)) = parts.get(i) else { return 0.0 };
+        let j = j as u16;
+        if a == j && b == j {
+            1.0
+        } else if a == j {
+            1.0 - t
+        } else if b == j {
+            t
+        } else {
+            0.0
+        }
+    };
+    let mut present = vec![false; 2 * l + 1];
+    for (a, b, t) in &parts {
+        if *t < 1.0 {
+            present[*a as usize] = true;
+        }
+        if *t > 0.0 {
+            present[*b as usize] = true;
+        }
+    }
+    let gain = |c: [f32; 3]| 1.0 + BOOST_GAIN * boost * smooth(0.5, 1.0, lightcraft_color::luminance_2020(c));
+    // laid down from the nearest layer back: the colour so far (weighted), its weight, and the
+    // coverage of the nearer layers, which hides as much of each farther one (added up, not
+    // multiplied: a surface shared between two layers hides what is behind it as one does)
+    let mut acc = vec![[0f32; 5]; img.data.len()];
+    let under = |acc: &mut [f32; 5], c: [f32; 3], a: f32| {
+        let seen = (1.0 - acc[4]).clamp(0.0, 1.0);
+        *acc = [acc[0] + c[0] * seen, acc[1] + c[1] * seen, acc[2] + c[2] * seen, acc[3] + a * seen, acc[4] + a];
+    };
+    for j in (0..=2 * l).rev() {
+        let k = l as isize - j as isize;
+        if !present[j] {
+            continue;
+        }
+        if k == 0 {
+            // in focus: as it is
+            crate::for_rows(&mut acc, w, |y, row| {
+                for (x, a) in row.iter_mut().enumerate() {
+                    let i = y * w + x;
+                    let m = share(i, j);
+                    if m > 0.0 {
+                        let c = img.data[i];
+                        under(a, [c[0] * m, c[1] * m, c[2] * m], m);
+                    }
+                }
+            });
+            continue;
+        }
+        let radius = radii[k.unsigned_abs() - 1];
+        let (colour, cover) = crate::timed("lens blur layer", || depth_layer(img, |i| share(i, j), radius, &gain, origin));
+        crate::for_rows(&mut acc, w, |y, row| {
+            for (x, a) in row.iter_mut().enumerate() {
+                let f = cover.f as f32;
+                let (gx, gy) = (((x + cover.shift.0) as f32 + 0.5) / f, ((y + cover.shift.1) as f32 + 0.5) / f);
+                let m = cover.img.sample_bilinear(gx, gy)[0];
+                if m > 1e-6 && a[4] < 1.0 {
+                    under(a, colour.img.sample_bilinear(gx, gy), m);
+                }
+            }
+        });
+    }
+    crate::for_rows(&mut img.data, w, |y, row| {
+        for (x, px) in row.iter_mut().enumerate() {
+            let a = acc[y * w + x];
+            if a[3] > 1e-6 && a.iter().all(|v| v.is_finite()) {
+                *px = [a[0] / a[3], a[1] / a[3], a[2] / a[3]];
+            }
+        }
+    });
+}
+
+/// One layer of [`blur_by_depth`]: the disc blur of radius `radius` pixels of the pixels in it
+/// (`share`, 0..1 each), as its colour (premultiplied by its coverage, highlights brightened by
+/// `gain`) and its coverage (in the first channel), both per pixel of the photo around.
+fn depth_layer(
+    img: &Rgb32f,
+    share: impl Fn(usize) -> f32 + Sync,
+    radius: f32,
+    gain: &(impl Fn([f32; 3]) -> f32 + Sync),
+    origin: (usize, usize),
+) -> (Level, Level) {
+    let (w, h) = (img.width, img.height);
+    let (f, shift, lw, lh) = level_grid(w, h, radius, origin);
+    let (grid_w, grid_h) = (w.saturating_add(shift.0), h.saturating_add(shift.1));
+    let mut cells = vec![[0f32; 5]; lw * lh];
+    crate::for_rows(&mut cells, lw, |cy, row| {
+        for (cx, cell) in row.iter_mut().enumerate() {
+            let mut acc = [0f32; 5];
+            for vy in cy * f..((cy + 1) * f).min(grid_h) {
+                for vx in cx * f..((cx + 1) * f).min(grid_w) {
+                    let (Some(x), Some(y)) = (vx.checked_sub(shift.0), vy.checked_sub(shift.1)) else { continue };
+                    let i = y * w + x;
+                    let Some(c) = img.data.get(i) else { continue };
+                    // (a non-finite pixel would spread over the whole disc: left out)
+                    if !c.iter().all(|v| v.is_finite()) {
+                        continue;
+                    }
+                    let m = share(i);
+                    let g = gain(*c) * m;
+                    acc = [acc[0] + c[0] * g, acc[1] + c[1] * g, acc[2] + c[2] * g, acc[3] + m, acc[4] + 1.0];
+                }
+            }
+            *cell = acc;
+        }
+    });
+    let sums = disc_sums(&cells, lw, lh, radius / f as f32);
+    let (mut colour, mut cover) = (Rgb32f::new(lw, lh), Rgb32f::new(lw, lh));
+    for ((c, a), s) in colour.data.iter_mut().zip(cover.data.iter_mut()).zip(&sums) {
+        if s[4] > 0.0 {
+            *c = [(s[0] / s[4]) as f32, (s[1] / s[4]) as f32, (s[2] / s[4]) as f32];
+            *a = [(s[3] / s[4]) as f32, 0.0, 0.0];
+        }
+    }
+    (Level { img: colour, f, shift }, Level { img: cover, f, shift })
 }
 
 /// One disc blur, on a grid `f` times coarser than the image.
@@ -524,15 +1107,13 @@ impl Level {
     }
 }
 
-/// Level `k` of [`LEVELS`] (radius `k / LEVELS · r` pixels): the disc blur of the pixels at least
-/// that far out of focus.
-fn level(img: &Rgb32f, coc: &[f32], k: usize, r: f32, gain: &(impl Fn([f32; 3]) -> f32 + Sync), origin: (usize, usize)) -> Level {
+/// One level of radius `radius` pixels: the disc blur of the pixels whose circle of confusion
+/// reaches it (fading in between `reach.0` and `reach.1`, as shares of the full blur).
+fn level(img: &Rgb32f, coc: &[f32], radius: f32, reach: (f32, f32), gain: &(impl Fn([f32; 3]) -> f32 + Sync), origin: (usize, usize)) -> Level {
     let (w, h) = (img.width, img.height);
-    let radius = r * k as f32 / LEVELS as f32;
     let (f, shift, lw, lh) = level_grid(w, h, radius, origin);
     let (grid_w, grid_h) = (w.saturating_add(shift.0), h.saturating_add(shift.1));
-    // a pixel counts in this level when its own circle of confusion reaches it
-    let (lo, hi) = ((k - 1) as f32 / LEVELS as f32, k as f32 / LEVELS as f32);
+    let (lo, hi) = reach;
     let mut cells = vec![[0f32; 4]; lw * lh];
     crate::for_rows(&mut cells, lw, |cy, row| {
         for (cx, cell) in row.iter_mut().enumerate() {
@@ -573,16 +1154,27 @@ fn level_grid(w: usize, h: usize, radius: f32, origin: (usize, usize)) -> (usize
 }
 
 /// The normalized disc blur of radius `rho` cells of weighted sums `cells` (`[r·w, g·w, b·w, w]`,
-/// `lw × lh`): per row of the disc, a span read from that row's prefix sums, its two end cells
-/// weighted by the fraction of them inside.
+/// `lw × lh`).
 fn disc(cells: &[[f32; 4]], lw: usize, lh: usize, rho: f32) -> Rgb32f {
+    let sums = disc_sums(cells, lw, lh, rho);
+    let mut out = Rgb32f::new(lw, lh);
+    for (px, acc) in out.data.iter_mut().zip(&sums) {
+        *px = if acc[3] > 0.0 { std::array::from_fn(|c| (acc[c] / acc[3]) as f32) } else { [0.0; 3] };
+    }
+    out
+}
+
+/// The sums of `cells` (`lw × lh`) over a disc of radius `rho` cells around each cell: per row of
+/// the disc, a span read from that row's prefix sums, its two end cells weighted by the fraction of
+/// them inside.
+fn disc_sums<const N: usize>(cells: &[[f32; N]], lw: usize, lh: usize, rho: f32) -> Vec<[f64; N]> {
     let stride = lw + 1;
-    let mut pre = vec![[0f64; 4]; stride * lh];
+    let mut pre = vec![[0f64; N]; stride * lh];
     crate::for_rows(&mut pre, stride, |y, p| {
         let Some(row) = cells.get(y * lw..(y + 1) * lw) else { return };
-        let mut acc = [0f64; 4];
+        let mut acc = [0f64; N];
         for (x, c) in row.iter().enumerate() {
-            for ch in 0..4 {
+            for ch in 0..N {
                 acc[ch] += c[ch] as f64;
             }
             if let Some(slot) = p.get_mut(x + 1) {
@@ -602,12 +1194,11 @@ fn disc(cells: &[[f32; 4]], lw: usize, lh: usize, rho: f32) -> Rgb32f {
             })
         })
         .collect();
-    let mut out = Rgb32f::new(lw, lh);
+    let mut out = vec![[0f64; N]; lw * lh];
     let (lwi, lhi) = (lw as isize, lh as isize);
-    crate::for_rows(&mut out.data, lw, |y, row| {
-        for (x, px) in row.iter_mut().enumerate() {
+    crate::for_rows(&mut out, lw, |y, row| {
+        for (x, acc) in row.iter_mut().enumerate() {
             let x = x as isize;
-            let mut acc = [0f64; 4];
             for &(dy, hw, fr) in &spans {
                 let yy = y as isize + dy;
                 if yy < 0 || yy >= lhi {
@@ -618,7 +1209,7 @@ fn disc(cells: &[[f32; 4]], lw: usize, lh: usize, rho: f32) -> Rgb32f {
                 if a < b
                     && let (Some(pa), Some(pb)) = (pre.get(base + a as usize), pre.get(base + b as usize))
                 {
-                    for ch in 0..4 {
+                    for ch in 0..N {
                         acc[ch] += pb[ch] - pa[ch];
                     }
                 }
@@ -628,14 +1219,13 @@ fn disc(cells: &[[f32; 4]], lw: usize, lh: usize, rho: f32) -> Rgb32f {
                             && xx < lwi
                             && let Some(c) = cells.get(yy as usize * lw + xx as usize)
                         {
-                            for ch in 0..4 {
+                            for ch in 0..N {
                                 acc[ch] += fr * c[ch] as f64;
                             }
                         }
                     }
                 }
             }
-            *px = if acc[3] > 0.0 { std::array::from_fn(|c| (acc[c] / acc[3]) as f32) } else { [0.0; 3] };
         }
     });
     out

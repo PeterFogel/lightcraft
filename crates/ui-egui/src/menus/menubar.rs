@@ -268,6 +268,7 @@ const LAYOUT: &[(&str, &[&str])] = &[
             "develop.reset",
             "develop.matchExposure",
             "develop.matchEdited",
+            "@Color & Retouch",
             "denoise.byIso",
             "@Color Cast",
             "develop.applyFujiRecipe",

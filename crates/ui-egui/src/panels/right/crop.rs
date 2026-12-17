@@ -275,6 +275,49 @@ pub(super) fn crop(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     }
 }
 
+/// The Rebuild brush's model: what it is, and a download button until it is there.
+fn rebuild_model(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+    let status = app.run("rebuild.model.status", json!({})).unwrap_or_default();
+    let t = Tokens::get(ui.ctx());
+    ui.add_space(4.0);
+    if status["installed"].as_bool() == Some(true) {
+        ui.label(
+            egui::RichText::new(crate::i18n::tr(
+                "Paint over an object: an AI model draws what lies behind it, and the photo's own texture fills it in. Takes a few seconds.",
+            ))
+            .size(11.0)
+            .color(t.text_dim),
+        );
+        return;
+    }
+    if status["available"].as_bool() != Some(true) {
+        ui.label(egui::RichText::new(crate::i18n::tr("Rebuild is not available in this build.")).size(11.0).color(t.text_dim));
+        return;
+    }
+    let dl = &status["download"];
+    if dl["running"].as_bool() == Some(true) {
+        let (done, total) = (dl["done"].as_f64().unwrap_or(0.0), dl["total"].as_f64().unwrap_or(0.0).max(1.0));
+        ui.label(crate::i18n::tr_format!("Downloading the model… {}%", ((done / total) * 100.0).round() as i64));
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        return;
+    }
+    if let Some(e) = dl["error"].as_str().filter(|e| !e.is_empty()) {
+        ui.label(egui::RichText::new(e).size(11.0).color(t.caution));
+    }
+    ui.label(
+        egui::RichText::new(crate::i18n::tr(
+            "Rebuild needs the object removal model (LaMa, 204 MB, Apache-2.0). It is checked before use and runs on this computer.",
+        ))
+        .size(11.0)
+        .color(t.text_dim),
+    );
+    if text_button(ui, "downloadRebuildModel", crate::i18n::tr("Download Model"), false).clicked()
+        && let Err(e) = app.run("rebuild.model.download", json!({}))
+    {
+        app.toast(ui.ctx(), e);
+    }
+}
+
 /// The Remove panel for photo `id`: the Mode dropdown, where None (shown while no brush is chosen)
 /// lets spots be selected and moved without painting new ones, Find Dust Spots, the brush settings
 /// (which edit the selected spot too) and the Tool Overlay choice.
@@ -288,12 +331,16 @@ pub(super) fn remove(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             ("", "None", "none"),
             ("remove", "Remove", "remove"),
             ("fill", "Content-Aware", "fill"),
+            ("rebuild", "Rebuild (AI)", "rebuild"),
             ("heal", "Heal", "heal"),
             ("clone", "Clone", "clone"),
         ];
         let current = modes.iter().find(|(tool, _, _)| app.ui.tool == *tool).map_or("", |m| m.0);
         if let Some(tool) = crate::widgets::labeled_dropdown(ui, "removeMode", "Mode", "", &modes, current) {
             app.ui.tool = tool.into();
+        }
+        if app.ui.tool == "rebuild" {
+            rebuild_model(app, ui);
         }
         ui.add_space(8.0);
         ui.label(crate::i18n::tr_format!("{} spot(s) on this photo", d.spots.len()));
@@ -330,8 +377,20 @@ pub(super) fn remove(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             lightcraft_develop::SpotMode::Clone => "Clone",
             lightcraft_develop::SpotMode::Remove => "Remove",
             lightcraft_develop::SpotMode::Fill => "Content-Aware",
+            lightcraft_develop::SpotMode::Rebuild => "Rebuild (AI)",
         };
         crate::panels::edit::sub_title(ui, &crate::i18n::tr_format!("{mode} spot {} of {}", i + 1, d.spots.len(), mode = crate::i18n::tr(mode)));
+        if sp.mode == lightcraft_develop::SpotMode::Rebuild {
+            padded(ui, |ui| {
+                if text_button(ui, "redrawSpot", crate::i18n::tr("Redraw"), false)
+                    .on_hover_text(crate::i18n::tr("Let the model draw what lies behind this spot again, from the photo as it is now"))
+                    .clicked()
+                    && let Err(e) = app.run("spot.rebuild", json!({"index": i}))
+                {
+                    app.toast(ui.ctx(), e);
+                }
+            });
+        }
     }
     let plain = |id: &'static str, label: &'static str, min: f64, max: f64, default: f64| lightcraft_develop::ControlSpec {
         id,
@@ -366,7 +425,10 @@ pub(super) fn remove(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     if sel.is_some() {
         padded(ui, |ui| {
             ui.horizontal(|ui| {
-                if text_button(ui, "spotRefresh", crate::i18n::tr("Refresh Source (/)"), false).clicked() {
+                let sourced = sel
+                    .as_ref()
+                    .is_some_and(|(_, sp)| !matches!(sp.mode, lightcraft_develop::SpotMode::Fill | lightcraft_develop::SpotMode::Rebuild));
+                if sourced && text_button(ui, "spotRefresh", crate::i18n::tr("Refresh Source (/)"), false).clicked() {
                     let _ = app.run("spot.refreshSource", json!({}));
                 }
                 if text_button(ui, "spotDelete", crate::i18n::tr("Delete (⌫)"), false).clicked() {
