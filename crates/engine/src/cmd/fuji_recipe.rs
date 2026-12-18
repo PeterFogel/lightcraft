@@ -55,7 +55,7 @@ pub fn read(s: &Session, id: PhotoId) -> Option<Recipe> {
     if !lightcraft_meta::might_hold_fuji_recipe(&p.meta.camera, &p.format, &p.file_name) {
         return None;
     }
-    let r = lightcraft_meta::read_recipe_file(std::path::Path::new(path)).ok().flatten()?;
+    let r = lightcraft_meta::read_recipe(std::path::Path::new(path)).ok().flatten()?;
     let mut recipe = from_rows(r.rows.into_iter().map(|row| (row.label, row.value)).collect());
     recipe.camera = p.meta.camera.clone();
     recipe.redeveloped = p.kind != MediaKind::Raw && lightcraft_meta::redeveloped_from_raw(std::path::Path::new(path));

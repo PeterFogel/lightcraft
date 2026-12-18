@@ -32,6 +32,21 @@ pub use craft_metadata::{FujiRecipe, FujiRow, might_hold_fuji_recipe, read_recip
 pub use craft_metadata::{GpxError, Match, TrackPoint, Tracklog, parse_gpx};
 pub use craft_metadata::{TagRow, tag_rows};
 
+/// The Fujifilm recipe in a photo's file, as [`read_recipe_file`] reads it, and also in a HEIF
+/// (the `.HIF` a Fujifilm camera writes), whose EXIF sits in a container item that
+/// [`read_recipe_file`] doesn't look in. `Ok(None)`: no recipe.
+pub fn read_recipe(path: &std::path::Path) -> Result<Option<FujiRecipe>, String> {
+    use std::io::Read;
+    let shown = || path.display().to_string();
+    let mut head = Vec::with_capacity(64);
+    std::fs::File::open(path).and_then(|f| f.take(64).read_to_end(&mut head)).map_err(|e| format!("{}: {e}", shown()))?;
+    if !heif::is_heif(&head) {
+        return read_recipe_file(path);
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", shown()))?;
+    Ok(heif::metadata(&bytes).exif.and_then(|exif| craft_metadata::recipe_from_exif(&exif)))
+}
+
 /// Collect all EXIF/TIFF tag rows from a file (including PSD/PSB and HEIF containers).
 pub fn file_tag_rows(bytes: &[u8]) -> Vec<TagRow> {
     if bytes.starts_with(b"8BPS") || heif::is_heif(bytes) {

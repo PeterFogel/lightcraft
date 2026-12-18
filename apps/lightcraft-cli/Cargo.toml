@@ -29,7 +29,7 @@ dhat = { workspace = true, optional = true }
 lightcraft-testkit = { workspace = true }
 
 [features]
-default = ["denoise", "rawnind-model"]
+default = ["denoise", "rawnind-model", "heif"]
 denoise = ["lightcraft-engine/denoise"]
 rawnind-model = ["denoise", "lightcraft-engine/rawnind-model"]
 # Heap profiling: `cargo run --release -p lightcraft-cli --features dhat-heap -- snapshot …` counts
@@ -37,6 +37,7 @@ rawnind-model = ["denoise", "lightcraft-engine/rawnind-model"]
 # (open it in DHAT's viewer: allocation sites by bytes at the peak). Slows allocation-heavy work.
 dhat-heap = ["dep:dhat"]
 
-# Open HEIC/HEIF photos (the optional craft-heif crate). Not default so distributors choose
-# it (HEVC patents); build with `--features heif` to include it.
+# Open HEIC/HEIF photos (the optional craft-heif crate). Upstream leaves it off so distributors
+# choose it (HEVC patents); this private fork turns it on, so iPhone HEIC and Fujifilm `.HIF`
+# photos open (4:2:2 `.HIF` through the macOS decoder, see lightcraft-codecs `heif::system`).
 heif = ["lightcraft-codecs/heif"]

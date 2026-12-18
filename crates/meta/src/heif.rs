@@ -269,6 +269,25 @@ mod upstream_tests {
         assert_eq!(embedded(&file).exif.as_deref(), Some(tiff.as_slice()));
         assert_eq!(crate::extract(&file).capture_time.map(|d| d.to_iso()).as_deref(), Some("2026-10-18T13:00:00-05:00"));
     }
+
+    /// A Fujifilm camera's `.HIF` carries the recipe in its EXIF maker note, which lives in a
+    /// container item: the recipe reader finds it there as it does in the camera's JPEG.
+    #[test]
+    fn a_fujifilm_hif_gives_its_recipe() {
+        let app1 = crate::exif_app1_for_tests(0);
+        // APP1 marker and length, then `Exif\0\0`, then the TIFF structure
+        let tiff = app1[10..].to_vec();
+        let mut spec = craft_heif::testdata::Spec::new(64, 64, &|x, _| [x as u16 * 4, 0, 0]);
+        spec.exif = Some(tiff);
+        let dir = std::env::temp_dir().join(format!("lc-meta-hif-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("DSCF0001.HIF");
+        std::fs::write(&path, craft_heif::testdata::build(&spec)).unwrap();
+        assert!(crate::read_recipe_file(&path).unwrap().is_none(), "the generic reader doesn't look in HEIF items");
+        let recipe = crate::read_recipe(&path).unwrap().expect("the recipe in the HIF");
+        assert!(recipe.rows.iter().any(|r| r.label == "Film simulation" && r.value.contains("Eterna")), "{:?}", recipe.rows);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]
