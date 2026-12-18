@@ -7,7 +7,7 @@
 //! ([`crate::camera_profiles::Pool`]) into one matrix, hue/saturation table and tone curve, written
 //! as a `.dcp` camera profile ("Recipe Portra") and imported like any other. A raw given it
 //! (`develop.applyRecipe`) then opens looking like the camera's JPEG of that recipe would, whatever
-//! it was shot with; the recipe's clarity and grain, which a fit to the JPEG can't learn, go on top.
+//! it was shot with; the recipe's clarity, which a fit to the JPEG can't learn, goes on top.
 //!
 //! Making the profile reads every photo (a second or more each): the app does it on a worker
 //! thread with a row in the activity stack ([`plan`], [`fit`], [`install`]); the command does it in
@@ -196,7 +196,7 @@ pub fn install(s: &mut Session, fitted: Fitted) -> Result<Value> {
     Ok(json!({"profile": id, "name": fitted.name, "photos": fitted.photos}))
 }
 
-/// Gives each raw among `ids` recipe `name`'s profile and its clarity and grain, one undo step → the photos changed.
+/// Gives each raw among `ids` recipe `name`'s profile and its clarity, one undo step → the photos changed.
 pub fn apply_named(s: &mut Session, name: &str, ids: &[PhotoId]) -> Result<usize> {
     const C: &str = "develop.applyRecipe";
     let recipe = named(s, name).ok_or_else(|| bad(C, format!("the library has no recipe named `{}`", name.trim())))?.clone();
@@ -250,7 +250,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Apply Camera Recipe",
             [],
             None,
-            "{name, ids?} (default: the selection) — give each raw named camera recipe `name`'s profile (recipe.makeProfile) and the recipe's clarity and grain, so it looks as if shot with that recipe; white balance and other edits stay; one undo step → {changed}",
+            "{name, ids?} (default: the selection) — give each raw named camera recipe `name`'s profile (recipe.makeProfile) and the recipe's clarity, so it looks as if shot with that recipe; white balance and other edits stay; one undo step → {changed}",
             has_selection,
             |s, p| {
                 let name = name_param(p, "develop.applyRecipe")?.to_string();

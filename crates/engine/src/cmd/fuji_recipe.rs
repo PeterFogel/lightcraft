@@ -7,15 +7,16 @@
 //! gives a raw the closest LightCraft settings, so it opens looking like the camera's JPEG of it:
 //!
 //! - the raw keeps the look fitted to its camera JPEG ([`apply`]), which already holds the film
-//!   simulation, tone and colour, so each part of the recipe counts once; only clarity and grain,
-//!   which a fit to the JPEG can't learn, go on top;
+//!   simulation, tone and colour, so each part of the recipe counts once; only clarity, which a fit
+//!   to the JPEG can't learn, goes on top (the recipe's grain does not: on a raw it read as heavy
+//!   noise next to the camera JPEG);
 //! - the library can name recipes (`recipe.name`): each Fujifilm photo is labelled with its film
 //!   simulation and that name (`Meta::recipe`), shown in Info and searched as `recipe:`;
 //! - DR200 / DR400 record the raw one / two stops darker and lift it in the JPEG (exposure +1 / +2
 //!   with highlights held back, which the fitted look already does);
 //! - highlight and shadow tone, colour, clarity, grain, Color Chrome and FX Blue map to the closest
 //!   sliders, a fixed amount per camera step ([`STEP`]): they tell recipes apart, and only clarity
-//!   and grain of them are applied.
+//!   of them is applied.
 //!
 //! White balance stays As Shot: the camera's recorded white already holds its shift. Sharpness and
 //! noise reduction are listed only: the camera's JPEG processing is not the raw pipeline's.
@@ -163,15 +164,17 @@ fn film_name(v: &str) -> Option<&'static str> {
     table.iter().find(|(k, _)| v.contains(k)).map(|(_, name)| *name)
 }
 
-/// Controls a global fit to the camera JPEG can't learn (local contrast, grain): the only part of
-/// a recipe applied over the fitted look, which already holds the rest.
+/// Controls a global fit to the camera JPEG can't learn (local contrast): the only part of a recipe
+/// applied over the fitted look, which already holds the rest. The recipe's grain is not applied:
+/// the camera's grain is its own and, added as LightCraft grain, read as heavy noise next to the
+/// camera JPEG (it still tells recipes apart).
 pub(crate) fn local_only(control: &str) -> bool {
-    control.starts_with("grain.") || control == "effects.clarity"
+    control == "effects.clarity"
 }
 
 /// `settings` started from `recipe`, each part of it counted once: the raw keeps (or goes back to)
 /// the look fitted to its camera JPEG, which already holds the film simulation, tone and colour,
-/// and only clarity and grain are added. Measured on X-T30 raws against their camera JPEGs (mean
+/// and only clarity is added. Measured on X-T30 raws against their camera JPEGs (mean
 /// ΔE2000, Classic Chrome, Color +2 / +3): the fitted look 1.84 / 1.46; a Classic Chrome camera
 /// profile 2.34 / 1.86, and 2.46 / 2.01 with the recipe's sliders on top of it. A creative or
 /// camera profile chosen before goes back to the default one.
@@ -405,7 +408,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Match Camera JPEG",
             ["Photo"],
             None,
-            "{ids?} (default: the selection) — each Fujifilm raw goes back to the look fitted to its camera JPEG (the default profile; it already holds the film simulation, tone and colour of the camera recipe) and gets the recipe's clarity and grain, which the fit can't learn; white balance stays As Shot; one undo step. Settings ▸ Import ▸ Start raws from the camera recipe does it on import → {changed}",
+            "{ids?} (default: the selection) — each Fujifilm raw goes back to the look fitted to its camera JPEG (the default profile; it already holds the film simulation, tone and colour of the camera recipe) and gets the recipe's clarity, which the fit can't learn (not its grain); white balance stays As Shot; one undo step. Settings ▸ Import ▸ Start raws from the camera recipe does it on import → {changed}",
             has_selection,
             |s, p| {
                 let ids = s.targets(p)?;
@@ -463,11 +466,12 @@ mod tests {
         ]));
         let get = |d: &DevelopSettings, k: &str| controls::get(d, k).unwrap_or(0.0);
         let plain = DevelopSettings::default();
-        // the look fitted to the camera JPEG already holds the tone: only grain and clarity go on
+        // the look fitted to the camera JPEG already holds the tone: only clarity goes on, not the
+        // camera's grain
         let mut fitted = plain.clone();
         apply(&mut fitted, &r);
         assert_eq!(get(&fitted, "light.highlights"), get(&plain, "light.highlights"));
-        assert!(get(&fitted, "grain.amount") > get(&plain, "grain.amount"));
+        assert_eq!(get(&fitted, "grain.amount"), get(&plain, "grain.amount"));
         assert!(get(&fitted, "effects.clarity") > get(&plain, "effects.clarity"));
         // a photo on a film simulation's camera profile goes back to the fitted look
         let mut other = plain.clone();
