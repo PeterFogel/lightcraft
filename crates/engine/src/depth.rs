@@ -134,8 +134,9 @@ mod model {
     }
 
     /// Fork: the matte of `rgb` with the model in `dir`; on the GPU first, then on the CPU.
+    /// (On the CPU: its depthwise convolutions run there anyway, and Metal refused one of its buffers.)
     pub fn matte(dir: &Path, rgb: &[u8], w: usize, h: usize) -> Result<Matte, String> {
-        let m = load_matte(dir, false)?;
+        let m = load_matte(dir, true)?;
         match m.infer(rgb, w, h) {
             Ok(d) => Ok(d),
             Err(e) if !m.device().is_cpu() => {
