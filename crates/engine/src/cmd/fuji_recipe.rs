@@ -177,9 +177,12 @@ pub(crate) fn local_only(control: &str) -> bool {
 /// and only clarity is added. Measured on X-T30 raws against their camera JPEGs (mean
 /// ΔE2000, Classic Chrome, Color +2 / +3): the fitted look 1.84 / 1.46; a Classic Chrome camera
 /// profile 2.34 / 1.86, and 2.46 / 2.01 with the recipe's sliders on top of it. A creative or
-/// camera profile chosen before goes back to the default one.
+/// camera profile chosen before goes back to the default one, and white balance to As Shot.
 fn apply(d: &mut DevelopSettings, recipe: &Recipe) {
     d.profile.id = DevelopSettings::default().profile.id;
+    // the fitted look holds the camera's white (its recorded white balance and shift): any other
+    // white balance goes on top of it and casts the photo
+    d.wb.mode = lightcraft_develop::WbMode::AsShot;
     for (k, v) in recipe.values.iter().filter(|(k, _)| local_only(k)) {
         controls::set(d, k, *v);
     }
@@ -474,10 +477,13 @@ mod tests {
         assert_eq!(get(&fitted, "grain.amount"), get(&plain, "grain.amount"));
         assert!(get(&fitted, "effects.clarity") > get(&plain, "effects.clarity"));
         // a photo on a film simulation's camera profile goes back to the fitted look
+        // …and to the camera's white balance, which the fitted look was learned at
         let mut other = plain.clone();
         other.profile.id = "dcp:fuji-velvia".into();
+        other.wb.mode = lightcraft_develop::WbMode::Custom;
         apply(&mut other, &r);
         assert_eq!(other.profile.id, plain.profile.id);
+        assert_eq!(other.wb.mode, lightcraft_develop::WbMode::AsShot);
     }
 
     #[test]
