@@ -188,7 +188,17 @@ pub(crate) struct LinearInput {
 
 /// Fork: the input of a linear-RGB model for `raw`, made the one way both the export's product and the hover preview
 /// make it, so the two cannot drift apart.
-pub(crate) fn linear_input(raw: lightcraft_raw::RawImage, space: LinearSpace) -> Result<LinearInput, MakeError> {
+pub(crate) fn linear_input(mut raw: lightcraft_raw::RawImage, space: LinearSpace) -> Result<LinearInput, MakeError> {
+    // A raw without colour tags (RAF, ...) would otherwise be converted with the neutral "camera is sRGB" fallback, which
+    // is not Rec. 2020: the model then leaves most of the noise (it tells noise from detail by how the channels
+    // disagree, and the fallback makes the channels' noise agree). The camera's measured matrices, as the picture uses.
+    if space == LinearSpace::LinRec2020
+        && !lightcraft_raw::color::has_matrix(&raw.color)
+        && let Some(model) = raw.metadata.model.clone()
+        && let Some(camera) = lightcraft_raw::spectral::find(raw.metadata.make.as_deref(), &model)
+    {
+        camera.fill(&mut raw.color);
+    }
     let color_transform_info = match space {
         LinearSpace::CameraRgb => None,
         LinearSpace::LinRec2020 => {

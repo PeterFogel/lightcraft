@@ -153,11 +153,11 @@ impl Twin {
 
 /// How much of the denoised picture a render mixes in for a Denoise `amount` (0 to 1).
 ///
-/// Fork: the noise left is (1 - mix) of the plain picture's, so a straight mix left more than half of it at 50. Shape
-/// the slider so 50 leaves about 3 % (close to what other apps do at their default) and low values still give fine
-/// control: mix = 1 - (1 - amount)^5.
+/// Fork: the noise left is (1 - mix) of the plain picture's. With the model fed its proper colours its result at full
+/// strength is smooth to the point of plastic (knit and skin texture go), so some of the photo's own grain stays: 50
+/// leaves a quarter of the noise, 60 a sixth, 100 none. mix = 1 - (1 - amount)^2.
 pub fn denoise_mix(amount: f32) -> f32 {
-    1.0 - (1.0 - amount.clamp(0.0, 1.0)).powi(5)
+    1.0 - (1.0 - amount.clamp(0.0, 1.0)).powi(2)
 }
 
 /// Pixels and the source interpretation learned while decoding; they must be cached together.

@@ -658,7 +658,7 @@ fn queue(s: &mut Session, p: &Value) -> Result<Value> {
 /// Fork: the Amount AI Denoise starts at for a photo, from how noisy it is likely to look: its ISO, how far the photo
 /// is brightened (the Exposure slider) and how big its sensor is. Points of `(ISO on an APS-C sensor, Amount)` with
 /// the Amount straight between them on a log scale of ISO: an X-T30's ISO 800 gets 25, 1600 40, 3200 50, 6400 60. (The
-/// slider is shaped so 25 already removes three quarters of the noise and 50 nearly all, [`crate::media::denoise_mix`].)
+/// slider is shaped so 25 removes about half of the noise, 50 three quarters and 60 five sixths, [`crate::media::denoise_mix`].)
 const AUTO_CURVE: &[(f64, f64)] =
     &[(200.0, 0.0), (400.0, 12.0), (800.0, 25.0), (1600.0, 40.0), (3200.0, 50.0), (6400.0, 60.0), (12800.0, 68.0), (25600.0, 75.0)];
 
