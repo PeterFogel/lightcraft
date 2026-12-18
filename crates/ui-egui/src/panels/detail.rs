@@ -61,7 +61,7 @@ use masks::{RegionContext, RegionEdit, color_range_pick, mask_overlay, region_ov
 pub(crate) use retouch::spot_brush;
 use retouch::{eye_overlay, remove_overlay};
 pub(crate) use window::overlay_supports_window;
-use window::{WindowCtx, WindowView, draw_window, request_window};
+use window::{WindowCtx, WindowView, draw_window, partner_window, request_window};
 
 /// An in-progress on-canvas gesture.
 #[derive(Clone, Debug)]
@@ -278,13 +278,14 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     // fork: a raw with the camera's JPEG beside it (a RAW+JPEG pair) gets a JPEG tag at its bottom
     // left; pointing at it shows the camera's JPEG instead of the raw
     let plain_view = hover_key.is_none() && !split && !split_view && !show_before && !crop_tool && !interacting;
-    let camera_jpeg = camera_jpeg::sense(app, ui, id, plain_view, [img_rect, canvas], [sw, sh], !settling);
+    let camera_jpeg = camera_jpeg::sense(app, ui, id, plain_view, [img_rect, canvas], [[rw, rh], fit_px], !settling);
     let jpeg_showing = camera_jpeg::shown(app, camera_jpeg.as_ref()).is_some();
     // zoomed past what the whole-frame render holds: also render the part on screen, at no more
     // than 100 % (the GPU magnifies beyond that), for each side that is shown. Mask overlays and
     // soft proofing use the same window; diagnostic overlays that need whole-frame context do not.
-    let windowable_view =
-        hover_key.is_none() && !jpeg_showing && overlay_supports_window(overlay) && crate::region::same_aspect(display_aspect, aspect);
+    // (while the other file of a RAW+JPEG pair is shown, this photo's window is still asked for, so
+    // it is there again the moment the pointer leaves the tag; the other file has its own)
+    let windowable_view = hover_key.is_none() && overlay_supports_window(overlay) && crate::region::same_aspect(display_aspect, aspect);
     let window_ctx = WindowCtx {
         id,
         overlay,
@@ -306,6 +307,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         Vec::new()
     };
     let windows = request_windows(app, &window_ctx, window_views);
+    let partner_window = partner_window(app, &window_ctx, camera_jpeg.as_ref(), [img_rect, target_rect, canvas], settling);
     let single = hover_key.is_none() && !jpeg_showing && !split && !show_before && !split_view && !interacting;
     let camera_full = request_camera_full(app, &photo, single && !windows.is_empty(), native_long.min(texture_side));
     let p = ui.painter_at(canvas);
@@ -348,8 +350,9 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let camera_full_drawn = camera_full && draw_camera_full(app, &p, id, img_rect, display_aspect, window_cover(&windows));
     // …and the window renders go over the whole-frame ones, all of them, where they belong in the
     // frame (clipped to their pane, or their side of the line)
-    let drawn = draw_windows(app, &p, &window_ctx, &windows, [canvas, img_rect], (show_before, split));
-    let shown = shown_after_windows(shown, camera_full_drawn, drawn);
+    let partner = jpeg_showing.then_some(partner_window.as_ref());
+    let drawn = draw_shown_windows(app, &p, &window_ctx, &windows, partner, [canvas, img_rect], (show_before, split));
+    let shown = shown_after_windows(shown, camera_full_drawn, drawn, jpeg_showing);
     app.loupe_shown = Some((id, shown));
     app.loupe_timing.observe(id, shown, now);
     // the camera's own JPEG is on screen, not LightCraft's rendering of the raw: say so (once), so
@@ -700,7 +703,7 @@ fn request_windows(app: &mut LightcraftApp, ctx: &WindowCtx, views: Vec<WindowVi
             app.region_view = shown;
         }
         if shown.is_none() {
-            app.region_tiles.retain(|(b, _), _| *b != before);
+            app.region_tiles.retain(|(s, _), _| *s != slot);
             app.renderer.release(slot);
         }
     }
@@ -934,11 +937,35 @@ fn draw_windows(
     out
 }
 
+/// The window renders to draw over the whole-frame ones: this photo's, or (fork) while the other
+/// file of its RAW+JPEG pair is shown (`partner` is `Some`), that file's window if it has one.
+fn draw_shown_windows(
+    app: &LightcraftApp,
+    p: &egui::Painter,
+    ctx: &WindowCtx,
+    windows: &[(WindowView, crate::region::RegionView)],
+    partner: Option<Option<&(WindowCtx, WindowView, crate::region::RegionView)>>,
+    [canvas, img_rect]: [Rect; 2],
+    modes: (bool, bool),
+) -> WindowsDrawn {
+    match partner {
+        Some(Some((pctx, v, view))) => {
+            let drawn = draw_window(&p.with_clip_rect(canvas), app, pctx, v, view);
+            WindowsDrawn { any: drawn, shown: drawn }
+        }
+        Some(None) => WindowsDrawn { any: false, shown: false },
+        None => draw_windows(app, p, ctx, windows, [canvas, img_rect], modes),
+    }
+}
+
 /// What is on screen once the window renders are drawn: the camera JPEG at full size stands in
 /// for the whole-frame render until a window covers it, and a window rendered over a stand-in
 /// (thumbnail or camera JPEG) before the whole frame is the raw's own render.
-fn shown_after_windows(shown: &'static str, camera_full_drawn: bool, drawn: WindowsDrawn) -> &'static str {
-    if camera_full_drawn && !drawn.any {
+fn shown_after_windows(shown: &'static str, camera_full_drawn: bool, drawn: WindowsDrawn, partner_shown: bool) -> &'static str {
+    // (fork: the other file of a RAW+JPEG pair stays "hover" with its window over it)
+    if partner_shown {
+        shown
+    } else if camera_full_drawn && !drawn.any {
         "embedded"
     } else if drawn.shown && !matches!(shown, "render" | "cached") {
         "render"

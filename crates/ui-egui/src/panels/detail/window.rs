@@ -103,8 +103,8 @@ pub(super) fn request_window(app: &mut LightcraftApp, c: &WindowCtx, v: &WindowV
     let look = job.settings.hash64() ^ overlay.key().rotate_left(17) ^ proof_key.rotate_left(41);
     let view = crate::region::RegionView { photo: c.id, before: v.before, key: job.key, full: (fw, fh), window: win, settings: look };
     // windows of other photos, looks and zooms of this side can't be drawn any more
-    app.region_tiles.retain(|(before, _), t| *before != v.before || t.is_current(c.id, (fw, fh), look, c.interacting));
-    app.region_tiles.insert((v.before, job.key), view);
+    app.region_tiles.retain(|(slot, _), t| *slot != v.slot || t.is_current(c.id, (fw, fh), look, c.interacting));
+    app.region_tiles.insert((v.slot, job.key), view);
     app.renderer.request(v.slot, job, 99);
     Some(view)
 }
@@ -113,7 +113,7 @@ pub(super) fn request_window(app: &mut LightcraftApp, c: &WindowCtx, v: &WindowV
 /// drag, an earlier draft of it).
 pub(super) fn draw_window(p: &egui::Painter, app: &LightcraftApp, c: &WindowCtx, v: &WindowView, wanted: &crate::region::RegionView) -> bool {
     let Some(tex) = app.renderer.textures.get(&v.slot).filter(|t| t.photo == c.id) else { return false };
-    let Some(tile) = app.region_tiles.get(&(v.before, tex.key)).filter(|t| t.is_current(c.id, wanted.full, wanted.settings, c.interacting)) else {
+    let Some(tile) = app.region_tiles.get(&(v.slot, tex.key)).filter(|t| t.is_current(c.id, wanted.full, wanted.settings, c.interacting)) else {
         return false;
     };
     let (fw, fh) = (tile.full.0 as f32, tile.full.1 as f32);
@@ -121,4 +121,46 @@ pub(super) fn draw_window(p: &egui::Painter, app: &LightcraftApp, c: &WindowCtx,
     let dst = Rect::from_min_size(at, vec2(tile.window.w as f32 / fw * v.img.width(), tile.window.h as f32 / fh * v.img.height()));
     p.image(tex.id(), dst, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     true
+}
+
+/// Fork: zoomed in while the RAW+JPEG tag is pointed at, the window of the other file's frame that
+/// is on screen ([`Slot::HoverRegion`]), so the camera's JPEG is as sharp as the raw it replaces
+/// instead of its whole-frame render magnified. What to draw it with, once asked for; `None` (and
+/// the slot released) when the tag isn't pointed at, the view isn't zoomed past the whole frame, or
+/// the other file's frame has another shape (a crop on one of them).
+pub(super) fn partner_window(
+    app: &mut LightcraftApp,
+    c: &WindowCtx,
+    tag: Option<&super::camera_jpeg::CameraJpeg>,
+    [img, target, canvas]: [Rect; 3],
+    settling: bool,
+) -> Option<(WindowCtx, WindowView, crate::region::RegionView)> {
+    let wanted = tag.filter(|t| t.showing && !settling).and_then(|t| {
+        let frame_edge = c.frame_edge?;
+        let p = app.session.catalog.photo(t.other)?;
+        let d = &*p.develop;
+        let frame =
+            lightcraft_pipeline::geometry::Frame::with_lens(p.width.max(1) as usize, p.height.max(1) as usize, d, true, p.embedded_lens.as_deref());
+        let aspect = frame.aspect() as f32;
+        crate::region::same_aspect(aspect, c.aspect).then(|| WindowCtx {
+            id: t.other,
+            overlay: lightcraft_pipeline::Overlay::None,
+            frame_edge: Some(frame_edge),
+            drawn_long: c.drawn_long,
+            aspect,
+            ppp: c.ppp,
+            texture_side: c.texture_side,
+            crop_tool: false,
+            interacting: false,
+            look: d.hash64(),
+            holding: c.holding,
+        })
+    });
+    let v = WindowView { slot: Slot::HoverRegion, before: false, img, target, visible: canvas };
+    let found = wanted.and_then(|ctx| request_window(app, &ctx, &v).map(|view| (ctx, v, view)));
+    if found.is_none() {
+        app.region_tiles.retain(|(s, _), _| *s != Slot::HoverRegion);
+        app.renderer.release(Slot::HoverRegion);
+    }
+    found
 }

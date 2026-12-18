@@ -58,6 +58,10 @@ pub enum Slot {
     /// The loupe while hovering a preset or profile: the photo with the hovered look (nothing is
     /// committed).
     Hover,
+    /// Fork: the loupe zoomed in while the RAW+JPEG tag is pointed at: the window of the other
+    /// file's frame that is on screen, drawn over `Hover` as [`Slot::Region`] is over `Main` (the
+    /// raw's own window stays in `Region`, so it is back at once when the pointer leaves).
+    HoverRegion,
     /// An import candidate's thumbnail in the import review dialog (by index).
     Import(u32),
     /// The second window's view of the active photo.
@@ -202,7 +206,7 @@ const HARD_FACTOR: usize = 4;
 /// whole-frame view's cache is never named. Empty caches are never named.
 pub(crate) fn stage_trim_order(sizes: &[(Slot, usize)], budget: usize) -> Vec<Slot> {
     let idle_rank = |s: Slot| match s {
-        Slot::Hover => 0,
+        Slot::Hover | Slot::HoverRegion => 0,
         Slot::Compare(_) | Slot::CompareRegion(_) => 2,
         Slot::Second => 3,
         _ => 5,
@@ -598,6 +602,7 @@ impl Renderer {
                 | Slot::Before
                 | Slot::RegionBefore
                 | Slot::Hover
+                | Slot::HoverRegion
                 | Slot::Compare(_)
                 | Slot::CompareRegion(_)
                 | Slot::Second

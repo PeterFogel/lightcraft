@@ -139,6 +139,9 @@
   keyboard focus) the loupe shows the camera's JPEG, labelled Camera JPEG, instead of the raw. The tag's chevron opens
   a menu: RAW or JPEG as the main photo of the pair (the tag then reads RAW and shows the raw), or keep the JPEG as a
   separate photo.
+- The file shown from the tag is as sharp as the photo it replaces: rendered at the loupe's size, and zoomed in, with
+  its own render of the part on screen. It used to be a smaller render stretched to the zoom, so at 100 % the camera
+  JPEG looked soft next to the raw.
 - A Fujifilm JPEG made from the raw after the shot (the camera's RAW conversion, which can keep the raw's file name)
   is never paired with it: the camera marks such a JPEG in its maker note, and it stays a photo of its own, beside the
   raw. Its Camera recipe card in Info says it was made from the raw, with a button to the raw it came from (the

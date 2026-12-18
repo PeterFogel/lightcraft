@@ -104,6 +104,7 @@ mod profiles_layout;
 mod progress;
 mod quit_unsaved;
 mod rating;
+mod raw_jpeg_zoom;
 mod recheck;
 mod reduce_motion;
 mod rename_person;

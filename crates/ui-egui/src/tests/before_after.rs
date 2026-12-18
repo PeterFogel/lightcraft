@@ -250,9 +250,9 @@ fn check_region_animation(mode: BeforeAfter) {
     let (_fx, mut h, [before, after], open) = animation_view(mode, Zoom::Percent(200.0));
     let shift = before.center() - after.center();
     let start = h.app.image_rect.expect("200 percent image");
-    let tiles = [(Slot::RegionBefore, before, true), (Slot::Region, after, false)].map(|(slot, pane, is_before)| {
+    let tiles = [(Slot::RegionBefore, before), (Slot::Region, after)].map(|(slot, pane)| {
         let tex = &h.app.renderer.textures[&slot];
-        let tile = h.app.region_tiles[&(is_before, tex.key)];
+        let tile = h.app.region_tiles[&(slot, tex.key)];
         pane_mesh(&h, slot, pane);
         (slot, pane, tile, tex.key)
     });

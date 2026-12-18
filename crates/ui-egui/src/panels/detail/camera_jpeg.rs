@@ -5,8 +5,10 @@
 //! the other file's kind ("JPEG" on the raw, "RAW" when the JPEG is the main photo). While the
 //! pointer rests on the tag (or it has the keyboard focus), the loupe shows that other file instead,
 //! so the camera's JPEG and the raw compare in place; it is rendered ahead into the hover slot once
-//! the photo is on screen, so the swap is immediate. The tag's chevron opens a menu: which of the two
-//! is the main photo (`stack.setTop`), and keeping the JPEG as a photo of its own (`stack.ungroup`).
+//! the photo is on screen, so the swap is immediate. It is rendered as sharp as the photo it
+//! replaces: at the loupe's size, and zoomed in, with its own window render (`Slot::HoverRegion`).
+//! The tag's chevron opens a menu: which of the two is the main photo (`stack.setTop`), and keeping
+//! the JPEG as a photo of its own (`stack.ungroup`).
 
 use egui::{Color32, Rect, Sense, pos2, vec2};
 use lightcraft_catalog::PhotoId;
@@ -69,7 +71,7 @@ fn tag_rects(ui: &egui::Ui, label: &str, [img_rect, canvas]: [Rect; 2]) -> (Rect
 
 /// Lays out and senses the tag for the photo `id` (`None` when it has no partner file or the view
 /// can't swap it: before/after, a tool, a preset being hovered), runs what its menu chose, and asks
-/// for the other file's render: ahead at a low priority once the photo is settled (`prefetch`), at
+/// for the other file's render (at the loupe's render size, with its display fit): ahead at a low priority once the photo is settled (`prefetch`), at
 /// once while it is shown.
 pub(super) fn sense(
     app: &mut LightcraftApp,
@@ -77,7 +79,7 @@ pub(super) fn sense(
     id: PhotoId,
     plain_view: bool,
     rects: [Rect; 2],
-    [w, h]: [usize; 2],
+    [[w, h], fit_px]: [[usize; 2]; 2],
     prefetch: bool,
 ) -> Option<CameraJpeg> {
     let (other, other_is_raw) = partner(app, id).filter(|_| plain_view)?;
@@ -100,10 +102,12 @@ pub(super) fn sense(
         run_choice(app, id, other, choice);
     }
     let showing = resp.hovered() || resp.has_focus();
+    // at the loupe's own size and display fit, not a stand-in's: the two files are compared for
+    // sharpness, so the other one must not be a smaller render the GPU magnifies
     if (showing || prefetch)
         && let Some(job) = app.session.loupe_job(other, w.max(8), h.max(8), true)
     {
-        app.renderer.request(Slot::Hover, job, if showing { 105 } else { 60 });
+        app.renderer.request(Slot::Hover, job.with_display_fit(fit_px[0], fit_px[1]), if showing { 105 } else { 60 });
     }
     Some(CameraJpeg { other, other_is_raw, rect, chevron, showing, menu_open })
 }
