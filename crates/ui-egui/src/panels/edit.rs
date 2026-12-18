@@ -278,8 +278,21 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             control(app, ui, d, &format!("cast.{k}.temp"), true);
             control(app, ui, d, &format!("cast.{k}.tint"), true);
         }
+        control(app, ui, d, "cast.balance", true);
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            let mut v = app.ui.cast_visualize;
+            let r = ui.checkbox(&mut v, crate::i18n::tr("Show Areas"));
+            register(ui, "check:castVisualize", r.rect);
+            if r.on_hover_text(crate::i18n::tr("Shadows blue, midtones green, highlights yellow; protected skin pink")).changed()
+                && let Err(e) = app.run("view.visualizeCast", json!({"on": v}))
+            {
+                app.toast(ui.ctx(), e);
+            }
+        });
         sub_title(ui, "Skin");
         control(app, ui, d, "cast.skin", true);
+        cast_faces_row(app, ui, d);
         ui.add_space(8.0);
     });
     section(app, ui, &d, "effects", "Effects", |app, ui, d| {
@@ -422,4 +435,36 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     if reset_clicked {
         let _ = app.run("develop.reset", json!({}));
     }
+}
+
+/// Under Protect Skin: where it reaches (every skin-coloured area, or the faces found), and a button that keeps
+/// it to the faces.
+fn cast_faces_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {
+    let t = Tokens::get(ui.ctx());
+    let state = match d.cast_people.as_ref().map(Vec::len) {
+        None => crate::i18n::tr("All skin colors").to_string(),
+        Some(0) => crate::i18n::tr("No faces: off").to_string(),
+        Some(_) if d.cast.skin <= 0.0 => crate::i18n::tr("Off").to_string(),
+        Some(1) => crate::i18n::tr("On 1 face").to_string(),
+        Some(n) => crate::i18n::tr_format!("On {n} faces", n = n.min(lightcraft_pipeline::cast::MAX_PEOPLE)),
+    };
+    ui.horizontal(|ui| {
+        ui.add_space(24.0);
+        if d.cast_people.is_none() {
+            if text_button(ui, "castFaces", crate::i18n::tr("Faces Only"), false)
+                .on_hover_text(crate::i18n::tr("Protect only the skin of the people in the photo, not walls or wood of the same color"))
+                .clicked()
+                && let Err(e) = app.run("develop.castFaces", json!({}))
+            {
+                app.toast(ui.ctx(), e);
+            }
+        } else if text_button(ui, "castFacesOff", crate::i18n::tr("All Skin Colors"), false)
+            .on_hover_text(crate::i18n::tr("Protect every skin-colored area again, with or without people"))
+            .clicked()
+            && let Err(e) = app.run("develop.castFaces", json!({"everywhere": true}))
+        {
+            app.toast(ui.ctx(), e);
+        }
+        ui.label(RichText::new(state).font(t.font(11.0)).color(t.text_dim));
+    });
 }

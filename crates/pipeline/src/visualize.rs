@@ -67,7 +67,16 @@ pub enum Overlay {
     /// [`peaking_threshold`] for `sensitivity`, 0..100, higher marks more) painted `color`; with
     /// `clip`, the clipping warnings ([`Overlay::ClipWarnings`]) are drawn under it.
     FocusPeaking { color: [u8; 3], sensitivity: u8, clip: bool },
+    /// Color Cast's areas: the photo in the colours of its tonal ranges as the Balance splits them
+    /// ([`CAST_RANGE_COLORS`]: shadows, midtones, highlights), with the skin that protection reaches in
+    /// [`CAST_SKIN_COLOR`].
+    CastAreas,
 }
+
+/// [`Overlay::CastAreas`] colours (sRGB) of the shadows, midtones and highlights.
+pub const CAST_RANGE_COLORS: [[u8; 3]; 3] = [[52, 96, 214], [70, 170, 110], [236, 180, 60]];
+/// [`Overlay::CastAreas`] colour of protected skin.
+pub const CAST_SKIN_COLOR: [u8; 3] = [230, 60, 120];
 
 /// [`Overlay::FocusPeaking`]'s default colour.
 pub const PEAKING_COLOR: [u8; 3] = [255, 40, 40];
@@ -185,6 +194,7 @@ impl Overlay {
             Overlay::SharpenMask => (10, 0.0),
             Overlay::ClipWarnings => (11, 0.0),
             Overlay::FocusPeaking { color, sensitivity, clip } => (12, pack_peaking(color, sensitivity, clip) as f64),
+            Overlay::CastAreas => (13, 0.0),
         }
     }
 
@@ -210,6 +220,7 @@ impl Overlay {
             10 => Overlay::SharpenMask,
             11 => Overlay::ClipWarnings,
             12 if v.is_finite() && v >= 0.0 && v <= u32::MAX as f64 => unpack_peaking(v as u64),
+            13 => Overlay::CastAreas,
             _ => Overlay::None,
         }
     }
@@ -230,6 +241,7 @@ impl Overlay {
             Overlay::SharpenMask => 0x5004,
             Overlay::ClipWarnings => 0x5005,
             Overlay::FocusPeaking { color, sensitivity, clip } => 6 << 60 | pack_peaking(color, sensitivity, clip),
+            Overlay::CastAreas => 0x5006,
         }
     }
 
@@ -242,6 +254,7 @@ impl Overlay {
             "detail.sharpenAmount" | "detail.nrLuminance" | "detail.nrDetail" | "detail.nrContrast" => Some(Overlay::Grayscale),
             "detail.sharpenRadius" | "detail.sharpenDetail" => Some(Overlay::SharpenDetail),
             "detail.sharpenMasking" => Some(Overlay::SharpenMask),
+            c if c.starts_with("cast.") && c != "cast.warm" && c != "cast.cool" => Some(Overlay::CastAreas),
             _ => None,
         }
     }
@@ -357,6 +370,7 @@ pub fn apply(img: &mut Rgba8, o: Overlay, plan: &Plan<'_>, plane: Option<&Plane>
         Overlay::ClipWarnings => clip_warnings(img),
         Overlay::FocusPeaking { color, sensitivity, clip } => focus_peaking(img, color, sensitivity, clip),
         Overlay::Grayscale => grayscale(img),
+        Overlay::CastAreas => cast_areas(img, plan),
         Overlay::SharpenDetail | Overlay::SharpenMask => {
             if let Some(p) = plane.filter(|a| (a.width, a.height) == (img.width, img.height)) {
                 let detail = o == Overlay::SharpenDetail;
@@ -467,6 +481,42 @@ pub fn focus_peaking(img: &mut Rgba8, color: [u8; 3], sensitivity: u8, clip: boo
             if let Some(c) = paint {
                 *px = [c[0], c[1], c[2], 255];
             }
+        }
+    });
+}
+
+/// [`Overlay::CastAreas`] on the whole output frame `img`.
+fn cast_areas(img: &mut Rgba8, plan: &Plan<'_>) {
+    use crate::cast::{People, skin_weight, zones_at};
+    let c = &plan.settings.cast;
+    let balance = crate::cast::balance(c);
+    let skin = if c.skin.is_finite() && plan.settings.section_enabled("cast") { (c.skin / 100.0).clamp(0.0, 1.0) as f32 } else { 0.0 };
+    let people = plan.settings.cast_people.as_deref().map(|f| People::new(f, plan.settings.orientation).on_frame(&plan.frame));
+    let to_norm = plan.frame.out_to_norm(img.width, img.height);
+    let m = SRGB.to_space(&REC2020);
+    let lut: Vec<f32> = (0..256).map(|v| srgb_to_linear(v as f32 / 255.0)).collect();
+    let ranges = CAST_RANGE_COLORS.map(|c| c.map(f32::from));
+    let skin_col = CAST_SKIN_COLOR.map(f32::from);
+    let w = img.width;
+    for_rows(&mut img.data, w, |y, row| {
+        for (x, px) in row.iter_mut().enumerate() {
+            let lab = oklab_from_2020(m.apply_f32([lut[px[0] as usize], lut[px[1] as usize], lut[px[2] as usize]]));
+            let z = zones_at(lab[0], balance);
+            // the range's colour, as light or dark as the photo there
+            let shade = 0.3 + 0.7 * lab[0].clamp(0.0, 1.0);
+            let mut o: [f32; 3] = std::array::from_fn(|k| (z[0] * ranges[0][k] + z[1] * ranges[1][k] + z[2] * ranges[2][k]) * shade);
+            if skin > 0.0 {
+                let reach = match &people {
+                    Some(p) => {
+                        let n = to_norm.apply(lightcraft_geom::Point::new(x as f64 + 0.5, y as f64 + 0.5));
+                        p.weight(n.x as f32, n.y as f32)
+                    }
+                    None => 1.0,
+                };
+                let k = (skin * reach * skin_weight(lab)).clamp(0.0, 1.0) * 0.85;
+                o = std::array::from_fn(|i| o[i] + (skin_col[i] - o[i]) * k);
+            }
+            *px = [o[0].round().clamp(0.0, 255.0) as u8, o[1].round().clamp(0.0, 255.0) as u8, o[2].round().clamp(0.0, 255.0) as u8, 255];
         }
     });
 }

@@ -412,7 +412,8 @@ fn lut_apply(c: vec3<f32>) -> vec3<f32> {
 
 // --- Color Cast (`lightcraft_pipeline::cast::CastOps::apply`, line by line)
 fn cast_deg(b: f32, a: f32) -> f32 {
-    return rem_euclid(degrees(atan2(b, a)), 360.0);
+    // (black and grey have no hue: atan2(0, 0) is NaN on some GPUs, 0 on the CPU)
+    return rem_euclid(degrees(select(atan2(b, a), 0.0, a == 0.0 && b == 0.0)), 360.0);
 }
 
 fn cast_hue_weight(h: f32, r: vec2<f32>) -> f32 {
@@ -424,8 +425,9 @@ fn cast_hue_weight(h: f32, r: vec2<f32>) -> f32 {
 }
 
 fn cast_zones(l: f32) -> vec3<f32> {
-    let s = 1.0 - sstep(0.2, 0.55, l);
-    let h = sstep(0.5, 0.85, l);
+    let o = pf(F_CAST_BALANCE) * CAST_BALANCE_SHIFT;
+    let s = 1.0 - sstep(0.2 - o, 0.55 - o, l);
+    let h = sstep(0.5 - o, 0.85 - o, l);
     return vec3<f32>(s, max(1.0 - s - h, 0.0), h);
 }
 
@@ -438,7 +440,26 @@ fn cast_skin_weight(lab: vec3<f32>) -> f32 {
     return wh * wc * wl;
 }
 
-fn cast_lab(lab: vec3<f32>, pre: vec3<f32>) -> vec3<f32> {
+// `cast::CastOps::reach`: how much of skin protection reaches output pixel (x, y); 1 when it keeps to no faces.
+fn cast_reach(x: u32, y: u32) -> f32 {
+    let n = pu(F_CAST_PEOPLE_N);
+    if (n == 0u) {
+        return 1.0;
+    }
+    let px = f32(x) + 0.5;
+    let py = f32(y) + 0.5;
+    let nx = pf(F_CAST_AFF) * px + pf(F_CAST_AFF + 2u) * py + pf(F_CAST_AFF + 4u);
+    let ny = pf(F_CAST_AFF + 1u) * px + pf(F_CAST_AFF + 3u) * py + pf(F_CAST_AFF + 5u);
+    var w = 0.0;
+    for (var i = 0u; i < n; i++) {
+        let o = F_CAST_PEOPLE + 4u * i;
+        let d = length(vec2<f32>((nx - pf(o)) / pf(o + 2u), (ny - pf(o + 1u)) / pf(o + 3u)));
+        w = max(w, 1.0 - sstep(1.0, CAST_PEOPLE_FADE, d));
+    }
+    return w;
+}
+
+fn cast_lab(lab: vec3<f32>, pre: vec3<f32>, reach: f32) -> vec3<f32> {
     let l = lab.x;
     let a = lab.y;
     let b = lab.z;
@@ -454,7 +475,7 @@ fn cast_lab(lab: vec3<f32>, pre: vec3<f32>) -> vec3<f32> {
     }
     let skin = pf(F_CAST_SKIN);
     if (skin > 0.0) {
-        let sk = skin * cast_skin_weight(pre);
+        let sk = skin * reach * cast_skin_weight(pre);
         if (sk > 0.0) {
             a2 += (a - a2) * sk;
             b2 += (b - b2) * sk;
@@ -477,7 +498,7 @@ fn cast_lab(lab: vec3<f32>, pre: vec3<f32>) -> vec3<f32> {
 }
 
 // `finish::cast_encoded`: on the sRGB-curve-encoded colour in output primaries (`pre`: before the LUT).
-fn cast_encoded(e: vec3<f32>, pre: vec3<f32>, hdr: bool, exact: bool, peak: f32) -> vec3<f32> {
+fn cast_encoded(e: vec3<f32>, pre: vec3<f32>, reach: f32, hdr: bool, exact: bool, peak: f32) -> vec3<f32> {
     let top = select(1.0, 3.0e38, hdr);
     let ce = clamp(e, vec3<f32>(0.0), vec3<f32>(top));
     let cp = clamp(pre, vec3<f32>(0.0), vec3<f32>(top));
@@ -489,7 +510,7 @@ fn cast_encoded(e: vec3<f32>, pre: vec3<f32>, hdr: bool, exact: bool, peak: f32)
     if (any(pre != e)) {
         lab_pre = oklab(mul3(fm, p));
     }
-    var oc = mul3(mat_at(F_OUT_M), oklab_inv(cast_lab(lab, lab_pre)));
+    var oc = mul3(mat_at(F_OUT_M), oklab_inv(cast_lab(lab, lab_pre, reach)));
     let oy = vec3<f32>(pf(F_OUT_Y), pf(F_OUT_Y + 1u), pf(F_OUT_Y + 2u));
     oc = gamut_apply(oc, oy, gamut_scale(oc, oy, peak), peak);
     var r = vec3<f32>(0.0);
@@ -877,7 +898,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     if (pu(F_CAST) != 0u) {
-        e = cast_encoded(e, pre_lut, hdr, deep, peak);
+        e = cast_encoded(e, pre_lut, cast_reach(x, y), hdr, deep, peak);
     }
     if (warn == 1u) {
         e = vec3<f32>(PROOF_DEST_R, PROOF_DEST_G, PROOF_DEST_B);

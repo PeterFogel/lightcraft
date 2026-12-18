@@ -8,7 +8,9 @@ mod activity;
 mod aidefringe;
 mod before;
 pub(crate) mod browse;
+pub mod cast_faces;
 mod color;
+pub use color::cast_auto_strength;
 pub(crate) mod convert;
 mod cull;
 pub mod curves;
@@ -159,6 +161,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(recipe_profile::specs());
         v.extend(preset_amount::specs());
         v.extend(color::specs());
+        v.extend(cast_faces::specs());
         v.extend(curves::specs());
         v.extend(masks::specs());
         v.extend(organize::specs());

@@ -55,6 +55,10 @@ impl DevelopSettings {
             optics.insert("ai_defringe".into(), Value::from(self.optics.ai_defringe));
             optics.insert("ai_defringe_on".into(), serde_json::json!(self.optics.ai_defringe_on));
         }
+        // Color Cast is left out at its default too: a paste from a photo without it must take it off
+        if let (Some(o), Ok(cast)) = (v.as_object_mut(), serde_json::to_value(self.cast)) {
+            o.entry("cast").or_insert(cast);
+        }
         v
     }
 
@@ -122,12 +126,13 @@ impl DevelopSettings {
     }
 
     /// True if nothing differs from a fresh default (ignoring white balance "as shot" values, and
-    /// the rendering process: that is not an edit).
+    /// the rendering process: that is not an edit; nor is where Color Cast found the photo's faces).
     pub fn is_unedited(&self) -> bool {
         let mut a = self.clone();
         let d = DevelopSettings::default();
         a.wb = d.wb;
         a.process = d.process;
+        a.cast_people = None;
         a == d
     }
 
@@ -213,6 +218,8 @@ impl DevelopSettings {
             Section::Profile => {
                 self.profile = Profile::default();
             }
+            // which faces skin protection keeps to is part of the section, though not a slider
+            Section::Cast => self.cast_people = None,
             _ => {}
         }
     }
@@ -488,6 +495,16 @@ mod tests {
         s.profile.camera_local_tone = true;
         s.reset_section(Section::Profile);
         assert!(!s.profile.camera_local_tone);
+    }
+
+    #[test]
+    fn resetting_color_cast_forgets_the_faces() {
+        let mut s = DevelopSettings::default();
+        s.cast.skin = 60.0;
+        s.cast_people = Some(Vec::new());
+        s.reset_section(Section::Cast);
+        assert_eq!(s.cast_people, None, "Protect Skin works by colour again");
+        assert!(s.is_unedited());
     }
 
     #[test]
