@@ -462,15 +462,20 @@ impl Session {
     }
 
     /// Keep AI Denoise's row in the activity stack up to date (each `denoise.pump`): there while a photo is being made or
-    /// waits its turn, with the running photo's tiles and its file name; gone when the queue is idle. It has no ✕: what is
-    /// made follows the photos' Denoise amounts and Settings ▸ AI Denoise.
+    /// waits its turn, with the running photo's tiles and its file name; gone when the queue is idle. Fork: its ✕ stops
+    /// the photo being made and empties the line (nothing is made again unless asked: Denoise Whole Photo Now, an export).
     pub(crate) fn denoise_track(&mut self) {
+        if self.denoise.task.as_ref().is_some_and(crate::activity::TaskGuard::is_cancelled) {
+            self.denoise_cancel(None, true);
+            self.denoise.task = None;
+            return;
+        }
         if !self.denoise_busy() {
             self.denoise.task = None;
             return;
         }
         let task = self.denoise.task.get_or_insert_with(|| {
-            let t = self.activity.start("denoise", "AI Denoise", crate::activity::Cancel::No);
+            let t = self.activity.start("denoise", "AI Denoise", crate::activity::Cancel::Yes);
             t.set_unit(crate::activity::Unit::Percent);
             t
         });

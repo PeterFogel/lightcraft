@@ -1010,7 +1010,7 @@ fn denoise_row_while_queue_is_busy() {
         // (what the pump left running or queued is what the row reflects until the next pump)
         if x.s.denoise_busy() {
             assert_eq!(rows.len(), 1, "{r}");
-            assert_eq!((rows[0].label.as_str(), rows[0].cancellable, rows[0].unit), ("AI Denoise", false, crate::activity::Unit::Percent), "{r}");
+            assert_eq!((rows[0].label.as_str(), rows[0].cancellable, rows[0].unit), ("AI Denoise", true, crate::activity::Unit::Percent), "{r}");
             if !r["running"].is_null() {
                 assert_eq!(rows[0].detail, "ramp.dng", "{r}");
             }
@@ -1025,6 +1025,42 @@ fn denoise_row_while_queue_is_busy() {
     }
     assert!(shown, "the photo never showed a row");
     assert!(rows(&x.s).is_empty(), "the row goes once the photo is made");
+    let _ = std::fs::remove_dir_all(&x.dir);
+}
+
+/// Fork: the row's ✕ stops the photo being made and empties the line, and nothing starts again by itself.
+#[test]
+fn the_rows_cross_stops_ai_denoise() {
+    let mut x = setup("activity-stop", true);
+    let rows = |s: &Session| s.activity.list().into_iter().filter(|t| t.kind == "denoise").collect::<Vec<_>>();
+    set_amount(&mut x.s, 100.0);
+    let id = photo(&x.s);
+    x.s.execute("denoise.queue", &json!({"ids": [id.0]})).unwrap();
+    let mut row = None;
+    for _ in 0..200 {
+        x.s.execute("denoise.pump", &json!({"pace": "full"})).unwrap();
+        if let Some(r) = rows(&x.s).into_iter().next() {
+            row = Some(r.id);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let row = row.expect("the photo never showed a row");
+    x.s.activity.cancel(row).unwrap();
+    // a settings file that asks for pictures of the photos looked at would queue it again: this one does not
+    x.s.execute("denoise.settings", &json!({"auto": false})).unwrap();
+    let r = x.s.execute("denoise.pump", &json!({"pace": "full"})).unwrap();
+    assert_eq!(r["queued"], 0, "the line is emptied: {r}");
+    for _ in 0..100 {
+        if !x.s.denoise_busy() {
+            break;
+        }
+        x.s.execute("denoise.pump", &json!({"pace": "full"})).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!x.s.denoise_busy(), "the photo being made stops");
+    x.s.execute("denoise.pump", &json!({"pace": "full"})).unwrap();
+    assert!(rows(&x.s).is_empty(), "the row goes");
     let _ = std::fs::remove_dir_all(&x.dir);
 }
 

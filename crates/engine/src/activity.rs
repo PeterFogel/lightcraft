@@ -101,7 +101,7 @@ struct Inner {
 
 /// How a task can be cancelled.
 pub enum Cancel {
-    /// Not at all (no ✕): the face scan, AI Denoise.
+    /// Not at all (no ✕): the face scan.
     No,
     /// With a flag of its own ([`TaskGuard::cancel_flag`]).
     Yes,
