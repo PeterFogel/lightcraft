@@ -729,11 +729,21 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let sp = lt[13] * 0.6 + pf(F_SHARPEN);
     if (pu(F_SHARPEN_V3) != 0u && sp != 0.0 && pu(F_HAS_SHP) != 0u) {
-        let det = l_pre - tex[pu(F_SHP_OFF) + i];
+        let so = pu(F_SHP_OFF);
+        let det = l_pre - tex[so + i];
         let sm = pf(F_SHARPEN_MASK);
         var mk = 1.0;
         if (sm > 0.0) {
-            mk = sstep(sm * 0.1, sm * 0.1 + 0.06, abs(det));
+            // fork: the mask follows the edges of the blurred photo (its gradient, scaled to the
+            // height of the step it comes from), so it draws whole outlines, not grain
+            let xl = select(x - 1u, 0u, x == 0u);
+            let xr = min(x + 1u, w - 1u);
+            let yu = select(y - 1u, 0u, y == 0u);
+            let yd = min(y + 1u, h - 1u);
+            let gx = (tex[so + y * w + xr] - tex[so + y * w + xl]) * 0.5;
+            let gy = (tex[so + yd * w + x] - tex[so + yu * w + x]) * 0.5;
+            let t = 0.05 + 0.95 * sm * sqrt(sm);
+            mk = sstep(t * 0.5, t * 1.5, sqrt(gx * gx + gy * gy) * pf(F_SHARPEN_EDGE));
         }
         delta += sp * pf(F_SHARPEN_GAIN) * 7.0 * mk * det / (1.0 + abs(det) / pf(F_SHARPEN_LIMIT));
     } else if (pu(F_SHARPEN_V3) == 0u && sp != 0.0 && pu(F_HAS_TEX) != 0u) {

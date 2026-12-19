@@ -325,16 +325,19 @@ pub fn sharpen_plane(o: Overlay, s: &DevelopSettings, log_l: &Plane, band: Optio
     };
     let masking = (s.detail.sharpen_masking / 100.0).clamp(0.0, 1.0) as f32;
     let mask = o == Overlay::SharpenMask;
+    // fork: V3's Masking follows the edges of the sharpening blur (as the render does)
+    let edge = crate::finish::sharpen_edge_scale(crate::local::sharpen_sigma(crate::local::sharpen_sigma_raw(s, px_per_long, native_long)));
     let data = log_l
         .data
         .iter()
         .zip(&blur.data)
-        .map(|(l, b)| {
+        .enumerate()
+        .map(|(i, (l, b))| {
             let det = l - b;
             if !mask {
                 det
             } else if pixel {
-                crate::finish::pixel_sharpen_mask_weight(masking, det)
+                crate::finish::sharpen_edge_weight(masking, crate::finish::plane_gradient(blur, i) * edge)
             } else {
                 crate::finish::sharpen_mask_weight(masking, det)
             }
@@ -789,12 +792,13 @@ mod tests {
                 let cached = sharpen_plane(o, &s, &l, Some(&blur), 80.0, 160.0).unwrap();
                 let fresh = sharpen_plane(o, &s, &l, None, 80.0, 160.0).unwrap();
                 assert_eq!(cached.data, fresh.data, "{process:?} {o:?}");
-                for ((&actual, &log), &base) in fresh.data.iter().zip(&l.data).zip(&blur.data) {
+                let edge = crate::finish::sharpen_edge_scale(crate::local::sharpen_sigma(crate::local::sharpen_sigma_raw(&s, 80.0, 160.0)));
+                for (i, ((&actual, &log), &base)) in fresh.data.iter().zip(&l.data).zip(&blur.data).enumerate() {
                     let det = log - base;
                     let expected = if o == Overlay::SharpenDetail {
                         det
                     } else if pixel {
-                        crate::finish::pixel_sharpen_mask_weight(0.7, det)
+                        crate::finish::sharpen_edge_weight(0.7, crate::finish::plane_gradient(&blur, i) * edge)
                     } else {
                         crate::finish::sharpen_mask_weight(0.7, det)
                     };
@@ -807,6 +811,35 @@ mod tests {
         assert_ne!(bands[1], bands[2], "V3 previews use the pixel-scale band");
         s.detail.sharpen_radius = 1.0;
         assert_ne!(bands[2], sharpen_plane(Overlay::SharpenDetail, &s, &l, None, 80.0, 160.0).unwrap().data);
+    }
+
+    #[test]
+    fn sharpening_mask_follows_outlines_not_noise() {
+        // fine noise (left half, ±0.15 EV per pixel) and a clean one-stop step (at x = 60)
+        let l = Plane {
+            width: 80,
+            height: 24,
+            data: (0..80 * 24)
+                .map(|i| {
+                    let x = i % 80;
+                    if x < 40 {
+                        (((i * 7919) % 13) as f32 / 12.0 - 0.5) * 0.5
+                    } else if x < 60 {
+                        0.0
+                    } else {
+                        1.0
+                    }
+                })
+                .collect(),
+        };
+        let mut s = DevelopSettings::default();
+        s.detail.sharpen_masking = 50.0;
+        let m = sharpen_plane(Overlay::SharpenMask, &s, &l, None, 80.0, 160.0).unwrap();
+        let at = |x: usize| m.data[12 * 80 + x];
+        let noise = (5..35).map(at).sum::<f32>() / 30.0;
+        assert!(at(60).max(at(59)) > 0.9, "the step is sharpened");
+        assert!(noise < 0.15, "the noise stays mostly unsharpened: {noise}");
+        assert!(at(50) < 0.05, "a flat area is not");
     }
 
     #[test]

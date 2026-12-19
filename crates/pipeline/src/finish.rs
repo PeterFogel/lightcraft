@@ -19,6 +19,39 @@ pub use craft_develop::finish::{
     sharpen_limit, sharpen_mask_weight, sharpen_term,
 };
 
+/// fork: how much of the V3 sharpening a pixel gets (`0..1`) under Masking `masking` (`0..1`), from
+/// the edge `step` there: the gradient of the sharpening blur scaled to the height (EV) of the step
+/// it would come from ([`FinishParams::sharpen_edge`]). The mask follows outlines as soft lines and
+/// leaves noise, fine texture and flat areas alone (a per-pixel detail threshold made a grainy,
+/// all-or-nothing mask). `1` everywhere at `0`; at `1` only steps of about a stop.
+#[inline]
+pub fn sharpen_edge_weight(masking: f32, step: f32) -> f32 {
+    if masking > 0.0 {
+        let t = 0.05 + 0.95 * masking * masking.sqrt();
+        smooth(t * 0.5, t * 1.5, step)
+    } else {
+        1.0
+    }
+}
+
+/// fork: the gradient magnitude of `plane` at `index` (central differences, edges clamped), per pixel.
+#[inline]
+pub fn plane_gradient(plane: &lightcraft_raster::Plane, index: usize) -> f32 {
+    let (w, h) = (plane.width.max(1), plane.height.max(1));
+    let (x, y) = (index % w, index / w);
+    let at = |x: usize, y: usize| plane.data.get(y.min(h - 1) * w + x.min(w - 1)).copied().unwrap_or(0.0);
+    let gx = (at(x + 1, y) - at(x.saturating_sub(1), y)) * 0.5;
+    let gy = (at(x, y + 1) - at(x, y.saturating_sub(1))) * 0.5;
+    (gx * gx + gy * gy).sqrt()
+}
+
+/// fork: the factor that turns the gradient of a blur with sigma `sigma` (px) into the height of
+/// the step it comes from (a step's blurred slope peaks at height / (σ·√(2π))).
+#[inline]
+pub fn sharpen_edge_scale(sigma: f32) -> f32 {
+    sigma * 2.5066
+}
+
 #[inline]
 fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
@@ -212,6 +245,8 @@ pub struct FinishParams {
     pub sharpen_limit: f32,
     /// Response compensation for a sharpening radius below one output pixel.
     pub sharpen_gain: f32,
+    /// fork: [`sharpen_edge_scale`] of the sharpening blur's sigma, for Masking's edge mask.
+    pub sharpen_edge: f32,
     /// Airlight after and before exposure, exposure gain and EV (see [`crate::Prepared`]).
     pub air: f32,
     pub air_pre: f32,
@@ -270,6 +305,8 @@ impl FinishParams {
         let peak = s.hdr.peak();
         let to_out = space.from_working();
         let from_out = crate::cast::invert3(&to_out);
+        let sharpen_raw =
+            crate::local::sharpen_sigma_raw(s, px_per_long, info.native_long.unwrap_or(0).max(frame.ow.max(frame.oh) as usize).max(1) as f64);
         FinishParams {
             peak,
             // (an output matrix without an inverse cannot be read back: no Color Cast rather than a wrong one)
@@ -297,11 +334,8 @@ impl FinishParams {
             sharpen_mask: (s.detail.sharpen_masking / 100.0) as f32,
             pixel_sharpen: crate::local::pixel_sharpen(s),
             sharpen_limit: sharpen_limit(s.detail.sharpen_detail),
-            sharpen_gain: crate::local::sharpen_gain(crate::local::sharpen_sigma_raw(
-                s,
-                px_per_long,
-                info.native_long.unwrap_or(0).max(frame.ow.max(frame.oh) as usize).max(1) as f64,
-            )),
+            sharpen_gain: crate::local::sharpen_gain(sharpen_raw),
+            sharpen_edge: sharpen_edge_scale(crate::local::sharpen_sigma(sharpen_raw)),
             air: air_pre * gain,
             air_pre,
             gain,
@@ -887,7 +921,8 @@ fn local_tone_delta(p: &Prepared, fp: &FinishParams, index: usize, base: f32, l1
         if sharpen != 0.0
             && let Some(blur) = &p.sharpen_blur
         {
-            delta += sharpen * fp.sharpen_gain * sharpen_term(p.log_l.data[index] - blur.data[index], fp.sharpen_limit, fp.sharpen_mask);
+            let mask = sharpen_edge_weight(fp.sharpen_mask, plane_gradient(blur, index) * fp.sharpen_edge);
+            delta += sharpen * fp.sharpen_gain * mask * sharpen_term(p.log_l.data[index] - blur.data[index], fp.sharpen_limit, 0.0);
         }
     } else if sharpen != 0.0
         && let Some(blur) = &p.texture_blur

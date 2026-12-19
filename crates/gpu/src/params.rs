@@ -36,6 +36,7 @@ const FIELDS: &[(&str, usize)] = &[
     ("SHARPEN_MASK", 1),
     ("SHARPEN_LIMIT", 1),
     ("SHARPEN_GAIN", 1),
+    ("SHARPEN_EDGE", 1),
     ("SHARPEN_V3", 1),
     ("SHP_OFF", 1),
     ("HAS_SHP", 1),
@@ -286,6 +287,7 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
     p.f("SHARPEN_MASK", fp.sharpen_mask);
     p.f("SHARPEN_LIMIT", fp.sharpen_limit);
     p.f("SHARPEN_GAIN", fp.sharpen_gain);
+    p.f("SHARPEN_EDGE", fp.sharpen_edge);
     p.b("SHARPEN_V3", fp.pixel_sharpen);
     p.u("SHP_OFF", if present.texture { (fp.w * fp.h) as u32 } else { 0 });
     p.b("HAS_SHP", present.sharpen);

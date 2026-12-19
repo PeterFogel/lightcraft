@@ -149,6 +149,8 @@
   A slider reached with Tab still takes ↑/↓.
 - Dragging Sharpening's Masking slider shows where sharpening applies, in black and white (white: sharpened), without
   holding Option; the other sliders' previews still need Option.
+- Sharpening's Masking follows the outlines of the photo: its mask is drawn as whole, soft lines along edges, and
+  noise, fine texture and flat areas stay unsharpened (it used to be a grainy, all-or-nothing speckle).
 
 ### Fork: the camera JPEG of a RAW+JPEG pair, one point away
 - In this fork, pairing is on by default (Settings ▸ Import). In the grid a pair's badge reads RAW+JPEG instead of a
