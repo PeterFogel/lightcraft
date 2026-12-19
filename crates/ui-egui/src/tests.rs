@@ -18,6 +18,7 @@ mod album_picker;
 mod album_remove;
 mod alt_preview;
 mod appearance;
+mod arrow_keys;
 mod before_after;
 mod browse_active;
 mod bursts;

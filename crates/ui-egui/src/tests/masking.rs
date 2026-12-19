@@ -2068,8 +2068,9 @@ fn a_selected_develop_slider_accepts_wheel_nudges() {
     }
     assert_eq!(develop(&h).light.exposure, before_leaving, "returning to a slider while scrolling must not edit it (issue #1355)");
     h.request("ui.move", json!({"x": panel.left() - 10.0, "y": track.center().y}), T);
+    // fork: a slider selected with the pointer leaves the arrows to the photo keys (↑ = Pick)
     h.request("ui.key", json!({"key": "ArrowUp"}), T);
-    assert!(develop(&h).light.exposure > before_leaving, "keyboard adjustment survives leaving the slider");
+    assert_eq!(develop(&h).light.exposure, before_leaving, "the arrows are the photo keys after a click on a slider");
 
     // Scroll back to the top, then explicitly select it again to re-enable wheel nudges.
     h.request("ui.move", json!({"x": panel.right() - 8.0, "y": panel.center().y}), T);

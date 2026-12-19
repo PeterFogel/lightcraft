@@ -144,6 +144,9 @@
 - Side by side, the Before side no longer shows the edited photo for a moment while its own render is on its way: a
   small render of the Before settings stands in.
 - P or X on a photo that already carries that flag, or a click on the bottom bar's lit flag, clears it.
+- In Detail ↑ flags the photo a Pick and ↓ a Reject (again: cleared), and ←/→ step through the photos even after a
+  slider was dragged or clicked: a slider selected with the pointer, or under it, leaves the arrows to the photo keys.
+  A slider reached with Tab still takes ↑/↓.
 
 ### Fork: the camera JPEG of a RAW+JPEG pair, one point away
 - In this fork, pairing is on by default (Settings ▸ Import). In the grid a pair's badge reads RAW+JPEG instead of a

@@ -411,7 +411,7 @@ fn right_clicking_elsewhere_moves_the_context_menu() {
     assert!((after.left() - at.x).abs() < 4.0, "the menu moved to the pointer: {after:?} vs {at:?} (was {before:?})");
 }
 
-/// #1171: Up / Down in the grid go to the cell above / below; in the filmstrip, one photo.
+/// #1171: Up / Down in the grid go to the cell above / below (fork: in Detail Down rejects).
 #[test]
 fn up_and_down_move_through_the_grid_rows() {
     let mut h = demo([1200.0, 760.0]);
@@ -442,18 +442,13 @@ fn up_and_down_move_through_the_grid_rows() {
     h.request("ui.key", json!({"key": "up"}), t);
     h.settle(SETTLE);
     assert_eq!(h.app.session.selection.active, Some(first), "the top row stays put");
-    // the filmstrip (one row): Down is the next photo
+    // fork: in Detail Down rejects the photo (the filmstrip steps with ←/→)
     h.request("ui.set", json!({"view": "detail"}), t);
     h.settle(SETTLE);
     h.request("ui.key", json!({"key": "down"}), t);
     h.settle(SETTLE);
-    assert_eq!(
-        {
-            let a = h.app.session.selection.active;
-            h.app.session.visible_cloned().iter().position(|x| Some(*x) == a)
-        },
-        Some(1)
-    );
+    assert_eq!(h.app.session.selection.active, Some(first), "Down does not step in Detail");
+    assert_eq!(h.app.session.catalog.photo(first).unwrap().flag, lightcraft_catalog::Flag::Reject);
 }
 
 /// The search field is a shared text field: right-click ▸ Paste puts the clipboard's text in
@@ -3122,7 +3117,8 @@ fn versions_preview_on_hover_and_restore_on_click() {
     assert_eq!(exposure(&h), 1.0);
 }
 
-/// ↑ / ↓ over a slider nudge it (one undo step each); ⇧Z picks and moves to the next photo.
+/// fork: in Detail ↑ / ↓ over a slider are the photo keys (↑ Pick, again: cleared), not a nudge;
+/// ⇧Z picks and moves to the next photo.
 #[test]
 fn slider_nudge_and_pick_advance() {
     let mut h = demo([1300.0, 900.0]);
@@ -3130,13 +3126,14 @@ fn slider_nudge_and_pick_advance() {
     h.request("ui.set", json!({"view": "detail", "right": "edit"}), t);
     h.settle(SETTLE);
     let exposure = |h: &Headless| h.app.session.develop_of(h.app.session.active().unwrap()).unwrap().light.exposure;
+    let ev = exposure(&h);
     assert_eq!(h.request("ui.hoverWidget", json!({"id": "slider:light.exposure"}), t)["ok"], true);
-    h.request("ui.key", json!({"key": "Up"}), t);
-    h.request("ui.key", json!({"key": "Up", "shift": true}), t);
-    assert!((exposure(&h) - 0.30).abs() < 1e-9, "{}", exposure(&h));
-    h.request("ui.key", json!({"key": "Down"}), t);
-    assert!((exposure(&h) - 0.25).abs() < 1e-9, "{}", exposure(&h));
     let first = h.app.session.active().unwrap();
+    h.request("ui.key", json!({"key": "Up"}), t);
+    assert_eq!(h.app.session.catalog.photo(first).unwrap().flag, lightcraft_catalog::Flag::Pick);
+    h.request("ui.key", json!({"key": "Up"}), t);
+    assert_eq!(h.app.session.catalog.photo(first).unwrap().flag, lightcraft_catalog::Flag::None);
+    assert_eq!(exposure(&h), ev, "the hovered slider is left alone");
     h.request("ui.key", json!({"key": "Z", "shift": true}), t);
     assert_eq!(h.app.session.catalog.photo(first).unwrap().flag, lightcraft_catalog::Flag::Pick);
     assert_ne!(h.app.session.active(), Some(first), "advanced");

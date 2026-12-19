@@ -359,7 +359,19 @@ fn update_wheel_arming(ui: &mut Ui, id: egui::Id, resp: &egui::Response, row: Re
     let selected = enabled && (resp.clicked() || resp.drag_started());
     if selected {
         resp.request_focus();
-        ui.data_mut(|d| d.insert_temp(focused_slider_key(), id));
+        ui.data_mut(|d| {
+            d.insert_temp(focused_slider_key(), id);
+            // fork: selected with the pointer: the arrows stay the photo keys
+            d.insert_temp(pointer_slider_key(), id);
+        });
+    } else if resp.lost_focus() && ui.data(|d| d.get_temp::<egui::Id>(pointer_slider_key())) == Some(id) {
+        ui.data_mut(|d| d.remove::<egui::Id>(pointer_slider_key()));
+    }
+    // fork: the arrows never move egui's focus off a selected slider (it would land on a widget
+    // that keeps every key, and the photo keys would stop working); Tab still moves it
+    if resp.has_focus() {
+        let arrows = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() };
+        ui.memory_mut(|m| m.set_focus_lock_filter(id, arrows));
     }
     // A drag that leaves the row disarms too (it keeps dragging: that needs no wheel selection),
     // and one that only starts once the pointer is outside doesn't arm it again.
@@ -731,9 +743,15 @@ pub(crate) fn accessibility_nudge(ui: &Ui, resp: &Response) -> (bool, bool) {
 }
 
 /// The arrow keys (with either a hovered or a focused slider; Shift: five steps) and a screen reader's actions.
+/// fork: where the arrows are the photo keys (Detail, see [`set_photo_arrows`]), a hovered slider,
+/// or one selected with the pointer, leaves them to those (←/→ next and previous photo, ↑/↓ Pick
+/// and Reject); a slider reached with Tab keeps them.
 fn nudge_edit(ui: &mut Ui, g: &SliderLayout, resp: &Response, pointer_in_row: bool, out: &mut SliderOut) {
     let (inc, dec) = accessibility_nudge(ui, resp);
-    if !g.enabled || out.value.is_some() || !(pointer_in_row || resp.has_focus() || inc || dec) {
+    let photo_keys = photo_arrows(ui.ctx());
+    let by_pointer = ui.data(|d| d.get_temp::<egui::Id>(pointer_slider_key())) == Some(resp.id);
+    let keyboard = resp.has_focus() && !(photo_keys && by_pointer);
+    if !g.enabled || out.value.is_some() || !((pointer_in_row && !photo_keys) || keyboard || inc || dec) {
         return;
     }
     let (up, down, shift) = ui.input_mut(|i| {
@@ -1397,6 +1415,32 @@ mod slider_reset_tests;
 
 fn focused_slider_key() -> egui::Id {
     egui::Id::unique("lightcraft-focused-slider")
+}
+
+/// fork: the slider that has the keyboard focus from a click or drag (not from Tab), if any.
+fn pointer_slider_key() -> egui::Id {
+    egui::Id::unique("lightcraft-pointer-slider")
+}
+
+/// fork: whether the focused slider takes ↑/↓: one reached with Tab does; where the arrows are the
+/// photo keys, one selected with the pointer leaves them to those.
+pub fn slider_owns_arrows(ctx: &egui::Context) -> bool {
+    let focused = ctx.memory(|m| m.focused());
+    slider_has_focus(ctx) && !(photo_arrows(ctx) && focused == ctx.data(|d| d.get_temp::<egui::Id>(pointer_slider_key())))
+}
+
+fn photo_arrows_key() -> egui::Id {
+    egui::Id::unique("lightcraft-photo-arrows")
+}
+
+/// fork: the shortcut pass says each frame whether the arrows are the photo keys (Detail, no
+/// dialog or notice holding the keys); sliders there leave them alone unless reached with Tab.
+pub fn set_photo_arrows(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(photo_arrows_key(), on));
+}
+
+fn photo_arrows(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(photo_arrows_key())).unwrap_or(false)
 }
 
 /// The slider a click or drag armed for vertical wheel edits, if any.

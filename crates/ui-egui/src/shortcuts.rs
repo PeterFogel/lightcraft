@@ -83,6 +83,16 @@ pub fn shortcut_of<'a>(keymap: &'a Keymap, id: &str) -> Option<&'a str> {
     find_bindable(id).and_then(|b| binding(keymap, id, b.default))
 }
 
+/// fork: in Detail ↑ flags the photo a Pick and ↓ a Reject (a second press clears it), instead of
+/// stepping to the photo above or below; ←/→ still step.
+fn detail_arrow(app: &LightcraftApp, id: &'static str, shortcut: (Modifiers, Key)) -> &'static str {
+    match (app.ui.view == crate::state::ViewMode::Detail, id, shortcut) {
+        (true, "library.up", (m, Key::ArrowUp)) if m == Modifiers::NONE => "photo.pick",
+        (true, "library.down", (m, Key::ArrowDown)) if m == Modifiers::NONE => "photo.reject",
+        _ => id,
+    }
+}
+
 /// fork: the key that shows the original outside the grids: M while Masking keeps its default key
 /// (see [`grid_key_command`]), else Show Original's own.
 pub fn show_original_key(keymap: &Keymap) -> Option<&str> {
@@ -455,9 +465,11 @@ fn keyboard_owned(app: &LightcraftApp, ctx: &egui::Context) -> bool {
         return ctx.input(|input| input.key_pressed(Key::Escape))
             && app.widgets.iter().any(|(widget, _)| widget.starts_with("sliderField:") && crate::text_field::was_editing(ctx, widget));
     }
-    // a selected slider keeps its arrow keys; everything else is a shortcut
+    // a slider reached with Tab keeps ↑/↓ (fork: ←/→ always step the photos, and a slider
+    // selected with the pointer leaves all arrows to the photo keys); everything else is a shortcut
     if crate::widgets::slider_has_focus(ctx) {
-        return ctx.input(|input| [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown].iter().any(|key| input.key_pressed(*key)));
+        return crate::widgets::slider_owns_arrows(ctx)
+            && ctx.input(|input| [Key::ArrowUp, Key::ArrowDown].iter().any(|key| input.key_pressed(*key)));
     }
     // a handle on the photo keeps the arrows (it moves) and Return / Space (it acts)
     if crate::canvas_keys::has_focus(ctx) {
@@ -494,7 +506,10 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context) {
     // blocking library window (error or launch list) owns all app shortcuts for every settled
     // frame, not only its shield pass; its own list keys are consumed earlier by
     // `library_problem::logic`, and its buttons remain reachable through the control channel.
-    if app.ui.dialog.is_some() || crate::panels::notices::blocks_input(app) || crate::panels::library_problem::blocks_dialog_input(app) {
+    let blocked = app.ui.dialog.is_some() || crate::panels::notices::blocks_input(app) || crate::panels::library_problem::blocks_dialog_input(app);
+    // fork: in Detail the arrows are the photo keys, also over a slider used with the pointer
+    crate::widgets::set_photo_arrows(ctx, !blocked && app.ui.view == crate::state::ViewMode::Detail);
+    if blocked {
         return;
     }
     if app.recording_shortcut.is_none() && app.ui.name_edit.is_none() && crate::panels::person::handle_bulk_key(app, ctx) {
@@ -577,7 +592,7 @@ fn pressed_commands(app: &LightcraftApp, ctx: &egui::Context) -> (Vec<String>, V
                 && !native(sc)
                 && !(k == Key::Escape && popup_open)
                 && (matches(i, m, k) || digit_by_place(i, keymap, b, sc, k))
-                && let Some(id) = grid_key_command(keymap, grid, app.ui.fullscreen, b.id, (m, k))
+                && let Some(id) = grid_key_command(keymap, grid, app.ui.fullscreen, b.id, (m, k)).map(|id| detail_arrow(app, id, (m, k)))
             {
                 if id == "view.zoomToggle" && k == Key::Space {
                     // Toggle Zoom given Space in the keymap is the Space alias: the same hand and
