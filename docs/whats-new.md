@@ -151,6 +151,8 @@
   holding Option; the other sliders' previews still need Option.
 - Sharpening's Masking follows the outlines of the photo: its mask is drawn as whole, soft lines along edges, and
   noise, fine texture and flat areas stay unsharpened (it used to be a grainy, all-or-nothing speckle).
+- New raws start with Masking 60, so sharpening stays on outlines; `develop.rawSharpenMasking {all}` gives it to the
+  library's sharpened raws that still have Masking 0 (one undo step; a Masking set by hand stays).
 
 ### Fork: the camera JPEG of a RAW+JPEG pair, one point away
 - In this fork, pairing is on by default (Settings ▸ Import). In the grid a pair's badge reads RAW+JPEG instead of a

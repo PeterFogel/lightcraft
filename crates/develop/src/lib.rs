@@ -18,6 +18,9 @@ pub use settings::*;
 
 use serde_json::Value;
 
+/// Fork: the Sharpening Masking a raw starts from ([`DevelopSettings::for_raw`]).
+pub const RAW_SHARPEN_MASKING: f64 = 60.0;
+
 impl DevelopSettings {
     /// Settings for a freshly imported raw file (Lightroom applies capture sharpening and colour
     /// noise reduction by default to raw files).
@@ -26,6 +29,8 @@ impl DevelopSettings {
         s.wb.temp = as_shot_temp;
         s.wb.tint = as_shot_tint;
         s.detail.sharpen_amount = 40.0;
+        // fork: sharpen along outlines only, so noise and smooth areas stay soft
+        s.detail.sharpen_masking = RAW_SHARPEN_MASKING;
         s.detail.nr_color = 25.0;
         s.detail.nr_outliers = true;
         s

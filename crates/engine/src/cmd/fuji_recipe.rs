@@ -418,12 +418,93 @@ pub fn specs() -> Vec<CommandSpec> {
                 Ok(json!({"changed": apply_to(s, &ids)?}))
             }
         ),
+        cmd!(
+            "develop.rawSharpenMasking",
+            "Apply Default Sharpening Masking",
+            [],
+            None,
+            "{ids?, all?: bool, value?: 0–100 (default: the Masking a new raw starts with, 60), dryRun?: bool} (default: the selection) — give the raws among the photos (all the library's with `all`) that are sharpened (Sharpening above 0) with Masking 0 the default Masking; a Masking someone set stays; one undo step → {changed, ids}",
+            always,
+            raw_sharpen_masking
+        ),
     ]
+}
+
+/// `develop.rawSharpenMasking`: the library's default Masking for raws already in it.
+pub(crate) fn raw_sharpen_masking(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "develop.rawSharpenMasking";
+    let value = p.get("value").and_then(Value::as_f64).unwrap_or(lightcraft_develop::RAW_SHARPEN_MASKING);
+    if !(0.0..=100.0).contains(&value) {
+        return Err(bad(ID, "`value` must be 0–100"));
+    }
+    let ids: Vec<PhotoId> =
+        if p.get("all").and_then(Value::as_bool) == Some(true) { s.catalog.photos().map(|ph| ph.id).collect() } else { s.targets(p)? };
+    let mut changed = Vec::new();
+    let mut ops: Vec<Op> = Vec::new();
+    for id in ids {
+        let Some(ph) = s.catalog.photo(id) else { continue };
+        if !ph.develops_raw() {
+            continue;
+        }
+        let d = &ph.develop;
+        if d.detail.sharpen_masking != 0.0 || d.detail.sharpen_amount <= 0.0 || value == 0.0 {
+            continue;
+        }
+        let mut d = (**d).clone();
+        d.detail.sharpen_masking = value;
+        changed.push(id.0);
+        if p.get("dryRun").and_then(Value::as_bool) != Some(true) {
+            ops.extend(s.develop_op(id, d, "Sharpening Masking"));
+        }
+    }
+    if !ops.is_empty() {
+        s.commit("Sharpening Masking", Op::Batch { ops })?;
+    }
+    Ok(json!({"changed": changed.len(), "ids": changed}))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Raws already in the library that sharpen with Masking 0 get the raw default, one undo step;
+    /// a Masking someone set, an unsharpened raw and a non-raw stay as they are.
+    #[test]
+    fn default_masking_reaches_the_library_s_sharpened_raws_only() {
+        let mut s = Session::new();
+        let mut add = |kind: MediaKind, amount: f64, masking: f64| {
+            let id = s.catalog.alloc_photo_id();
+            let mut p = lightcraft_catalog::Photo::new(
+                id,
+                Source::File { path: format!("/x/{}.RAF", id.0) },
+                "x.RAF",
+                "RAF",
+                600,
+                400,
+                "2026-12-19T10:00:00",
+            );
+            p.kind = kind;
+            let mut d = DevelopSettings::default();
+            (d.detail.sharpen_amount, d.detail.sharpen_masking) = (amount, masking);
+            p.develop = std::sync::Arc::new(d);
+            s.catalog.apply(Op::AddPhoto { photo: Box::new(p) }).unwrap();
+            id
+        };
+        let plain = add(MediaKind::Raw, 40.0, 0.0);
+        let own = add(MediaKind::Raw, 40.0, 20.0);
+        let unsharpened = add(MediaKind::Raw, 0.0, 0.0);
+        let jpeg = add(MediaKind::Image, 40.0, 0.0);
+        let dry = s.execute("develop.rawSharpenMasking", &json!({"all": true, "dryRun": true})).unwrap();
+        assert_eq!(dry["ids"], json!([plain.0]));
+        let masking = |s: &Session, id| s.develop_of(id).unwrap().detail.sharpen_masking;
+        assert_eq!(masking(&s, plain), 0.0, "a dry run changes nothing");
+        s.execute("develop.rawSharpenMasking", &json!({"all": true})).unwrap();
+        assert!(masking(&s, plain) > 0.0);
+        assert_eq!((masking(&s, own), masking(&s, unsharpened), masking(&s, jpeg)), (20.0, 0.0, 0.0));
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(masking(&s, plain), 0.0, "one undo step");
+        assert!(DevelopSettings::for_raw(5500.0, 0.0).detail.sharpen_masking > 0.0, "a new raw starts with it");
+    }
 
     fn rows(r: &[(&str, &str)]) -> Vec<(String, String)> {
         r.iter().map(|(l, v)| ((*l).to_string(), (*v).to_string())).collect()
