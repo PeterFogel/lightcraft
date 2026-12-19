@@ -207,3 +207,38 @@ fn fractional_history_restore_preserves_the_cursor() {
     assert_eq!(after, before);
     assert_eq!(exposure(&s), 3.0);
 }
+
+/// fork: Go to Original loads the photo as imported from any step, with the edits still listed to
+/// return to; going there again adds no second Original step; one undo puts everything back.
+#[test]
+fn going_to_the_original_keeps_the_edits_to_return_to() {
+    let (mut s, n) = three_edits();
+    let id = s.active().unwrap();
+    let original = s.catalog.photo(id).unwrap().import_defaults();
+    s.execute("history.original", &json!({})).unwrap();
+    assert_eq!(*s.develop_of(id).unwrap(), original, "the settings are the photo's as imported");
+    assert_eq!(list(&mut s), (n + 1, Some(0)), "an Original step first, the edits after it");
+    s.execute("history.restore", &json!({"index": n})).unwrap();
+    assert_eq!(exposure(&s), 3.0, "the latest edit is still there");
+    s.execute("history.original", &json!({})).unwrap();
+    assert_eq!(list(&mut s), (n + 1, Some(0)), "no second Original step");
+    s.execute("history.next", &json!({})).unwrap();
+    assert_ne!(*s.develop_of(id).unwrap(), original, "the step after the Original is the first edit");
+    s.execute("history.restore", &json!({"index": n})).unwrap();
+    s.execute("history.original", &json!({})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!((exposure(&s), list(&mut s).1), (3.0, Some(n)), "undo returns to the latest edit");
+}
+
+/// fork: a photo edited without History (settings read from a sidecar) gets a step holding those
+/// settings, so going to the original does not lose them.
+#[test]
+fn going_to_the_original_without_history_keeps_the_settings_as_a_step() {
+    let (mut s, _) = three_edits();
+    let id = s.active().unwrap();
+    s.catalog.apply(lightcraft_catalog::Op::SetHistory { id, history: Vec::new() }).unwrap();
+    s.execute("history.original", &json!({})).unwrap();
+    assert_eq!(list(&mut s), (2, Some(0)));
+    s.execute("history.next", &json!({})).unwrap();
+    assert_eq!(exposure(&s), 3.0);
+}

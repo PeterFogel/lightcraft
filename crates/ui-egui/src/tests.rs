@@ -113,6 +113,7 @@ mod rules_reorder;
 mod sam_setup;
 mod scan_probes;
 mod scroll;
+mod show_original;
 mod slider_reset;
 mod slideshow;
 mod solo_sections;

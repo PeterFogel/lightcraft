@@ -83,6 +83,12 @@ pub fn shortcut_of<'a>(keymap: &'a Keymap, id: &str) -> Option<&'a str> {
     find_bindable(id).and_then(|b| binding(keymap, id, b.default))
 }
 
+/// fork: the key that shows the original outside the grids: M while Masking keeps its default key
+/// (see [`grid_key_command`]), else Show Original's own.
+pub fn show_original_key(keymap: &Keymap) -> Option<&str> {
+    if shortcut_of(keymap, "panel.masking") == Some("M") { Some("M") } else { shortcut_of(keymap, "view.showOriginal") }
+}
+
 /// Engine commands that intentionally share a key and are disambiguated by context in [`handle`]:
 /// the X pair by the Crop panel, A by whether it is open (Visualize Spots everywhere, the aspect
 /// lock under the Crop panel).
@@ -433,6 +439,9 @@ fn grid_key_command(keymap: &Keymap, grid: bool, fullscreen: bool, id: &'static 
         (true, "brush.smaller", (m, Key::OpenBracket)) if m == Modifiers::NONE => "photo.decreaseRating",
         (true, "brush.larger", (m, Key::CloseBracket)) if m == Modifiers::NONE => "photo.increaseRating",
         (true, "view.showOriginal", (m, Key::Backslash)) if m == Modifiers::NONE && !fullscreen => "view.filterBar",
+        // fork: outside the grids M shows the original (Peter's key: \ is out of reach on his
+        // keyboard); the Masking panel keeps its icon
+        (false, "panel.masking", (m, Key::M)) if m == Modifiers::NONE => "view.showOriginal",
         _ => return Some(id),
     };
     if keymap.iter().any(|(other, sc)| other != id && find_bindable(other).is_some() && parse(sc) == Some(shortcut)) { None } else { Some(command) }
@@ -819,12 +828,20 @@ fn fire_flag_key(app: &mut LightcraftApp, ctx: &egui::Context, f: &str) -> bool 
         }
         true
     } else if matches!(f, "photo.pick" | "photo.reject" | "photo.unflag") && app.ui.right != crate::state::RightPanel::Crop {
-        cull(app, f, json!({}), false);
         let flag = match f {
             "photo.pick" => lightcraft_catalog::Flag::Pick,
             "photo.reject" => lightcraft_catalog::Flag::Reject,
             _ => lightcraft_catalog::Flag::None,
         };
+        // fork: P or X on photos that already carry that flag clears it, and stays on them
+        let mut params = json!({});
+        crate::panels::compare::target_active(app, &mut params);
+        if flag != lightcraft_catalog::Flag::None && crate::panels::compare::toggled_flag(app, &params, flag) == lightcraft_catalog::Flag::None {
+            let _ = app.run("photo.unflag", params);
+            flag_toast(app, ctx, lightcraft_catalog::Flag::None);
+            return true;
+        }
+        cull(app, f, json!({}), false);
         flag_toast(app, ctx, flag);
         true
     } else {

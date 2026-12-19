@@ -275,6 +275,9 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     if !settling && (split || show_before || split_view) {
         request_before(app, &ask, [sw, sh]);
     }
+    // fork: until the Before render is in, a small render of the same settings stands in for it
+    // (not the edited photo's stand-ins, which showed the edit on the Before side first)
+    let before_stand_in = before_stand_in(app, id, [split, show_before]);
     // fork: a raw with the camera's JPEG beside it (a RAW+JPEG pair) gets a JPEG tag at its bottom
     // left; pointing at it shows the camera's JPEG instead of the raw
     let plain_view = hover_key.is_none() && !split && !split_view && !show_before && !crop_tool && !interacting;
@@ -311,7 +314,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let single = hover_key.is_none() && !jpeg_showing && !split && !show_before && !split_view && !interacting;
     let camera_full = request_camera_full(app, &photo, single && !windows.is_empty(), native_long.min(texture_side));
     let p = ui.painter_at(canvas);
-    let draw = |slot: Slot, r: Rect, clip: Rect| draw_slot(app, &p, id, ppp, slot, r, clip);
+    let draw = |slot: Slot, r: Rect, clip: Rect| draw_slot(app, &p, id, ppp, (slot, before_stand_in), r, clip);
     // soft proofing: a paper-white surround and the proof's name, as Lightroom shows it
     if app.ui.soft_proof && !fullscreen {
         proof_surround(app, &p, &t, canvas);
@@ -1065,12 +1068,43 @@ fn request_before(app: &mut LightcraftApp, a: &LoupeAsk, [sw, sh]: [usize; 2]) {
     }
 }
 
+/// fork: the slot of a small render of photo `id` with its Before settings while the Before side is
+/// shown (`split` or `show_before`) and its render is not in (asked for here; kept with the
+/// variant thumbnails).
+fn before_stand_in(app: &mut LightcraftApp, id: PhotoId, [split, show_before]: [bool; 2]) -> Option<Slot> {
+    if !(split || show_before) || app.renderer.textures.get(&Slot::Before).is_some_and(|t| t.photo == id) {
+        return None;
+    }
+    let photo = app.session.catalog.photo(id)?.clone();
+    let settings = app.session.before_settings(&photo);
+    let job = app.session.variant_job(id, &settings, lightcraft_engine::media::SourceLevel::Thumb.max_edge())?;
+    let slot = Slot::Variant(job.key);
+    let _ = app.renderer.variant(job);
+    Some(slot)
+}
+
 /// What a view slot shows: its own render of this photo, else the stand-ins (no blank frame
 /// between photos, and the full render replaces them in place). Returns what it drew.
-fn draw_slot(app: &LightcraftApp, p: &egui::Painter, id: PhotoId, ppp: f32, slot: Slot, r: Rect, clip: Rect) -> &'static str {
+fn draw_slot(
+    app: &LightcraftApp,
+    p: &egui::Painter,
+    id: PhotoId,
+    ppp: f32,
+    (slot, before_stand_in): (Slot, Option<Slot>),
+    r: Rect,
+    clip: Rect,
+) -> &'static str {
     let mine = |s: Slot| app.renderer.textures.get(&s).filter(|t| t.photo == id);
     let (tex, what) = if let Some(t) = mine(slot) {
         (t, "render")
+    } else if slot == Slot::Before {
+        // fork: the Before side never stands in with the edited photo: a small render of the
+        // Before settings, else the camera's preview of an unedited raw (the same look)
+        let embedded = || mine(Slot::Preview).filter(|t| t.quick == Some(lightcraft_engine::media::QuickSource::Embedded));
+        match before_stand_in.and_then(mine).map(|t| (t, "before-small")).or_else(|| embedded().map(|t| (t, "embedded"))) {
+            Some(x) => x,
+            None => return "none",
+        }
     } else if let Some(t) = mine(Slot::Preview) {
         (t, t.quick.map(quick_name).unwrap_or("preview"))
     } else if let Some(t) = app.renderer.thumb(id) {

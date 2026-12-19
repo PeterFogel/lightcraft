@@ -187,6 +187,14 @@ pub fn target_active(app: &LightcraftApp, params: &mut Value) {
     }
 }
 
+/// fork: the flag a Pick or Reject key or button sets: its own, or none when every photo it acts on
+/// already carries it (pressing it again clears it).
+pub fn toggled_flag(app: &LightcraftApp, params: &Value, flag: lightcraft_catalog::Flag) -> lightcraft_catalog::Flag {
+    let ids = app.session.targets(params).unwrap_or_default();
+    let all = !ids.is_empty() && ids.iter().all(|id| app.session.catalog.photo(*id).is_some_and(|p| p.flag == flag));
+    if all { lightcraft_catalog::Flag::None } else { flag }
+}
+
 fn area_and_filmstrip(app: &mut LightcraftApp, ui: &mut egui::Ui) -> Rect {
     let t = Tokens::get(ui.ctx());
     let full = ui.max_rect();

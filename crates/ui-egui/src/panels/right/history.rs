@@ -175,5 +175,27 @@ pub(super) fn activity(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) 
                 }
             });
         }
+        // fork: the photo as imported, below the oldest step, until going there makes it a step
+        if !p.history.is_empty() && !p.history_starts_original() {
+            original_row(app, ui);
+        }
     });
+}
+
+/// fork: the History row that loads the photo as imported (`history.original`).
+fn original_row(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+    let t = Tokens::get(ui.ctx());
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+    let label = crate::i18n::tr(lightcraft_catalog::ORIGINAL_STEP);
+    crate::widgets::announce(&resp, label.to_string());
+    register(ui, "history:original", r);
+    if resp.hovered() {
+        ui.painter().rect_filled(r, 3.0, t.hover);
+    }
+    paint(ui.painter(), Rect::from_min_size(r.min + vec2(0.0, 4.0), vec2(16.0, 16.0)), Icon::Clock, t.icon);
+    ui.painter().text(pos2(r.left() + 24.0, r.center().y), Align2::LEFT_CENTER, label, t.font(12.5), t.text_label);
+    let resp = resp.on_hover_text(crate::i18n::tr("The photo as imported, without edits; the later steps stay listed"));
+    if resp.clicked() {
+        let _ = app.run("history.original", json!({}));
+    }
 }

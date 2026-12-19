@@ -89,6 +89,8 @@ pub type Result<T> = std::result::Result<T, CatalogError>;
 
 /// Maximum History entries kept per photo.
 pub const HISTORY_LIMIT: usize = 200;
+/// fork: the label of the History step that holds the photo as imported (`history.original`).
+pub const ORIGINAL_STEP: &str = "Original";
 
 /// Every catalog mutation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

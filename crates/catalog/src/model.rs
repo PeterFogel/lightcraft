@@ -546,6 +546,12 @@ impl Photo {
         n
     }
 
+    /// fork: whether History starts with the photo as imported (the step `history.original` adds),
+    /// so the History panel lists it as a step instead of its own Original row.
+    pub fn history_starts_original(&self) -> bool {
+        self.history.first().is_some_and(|h| h.label == crate::ORIGINAL_STEP && *h.settings == self.import_defaults())
+    }
+
     /// The History step the settings are at (the cursor, clamped to the list; `None` = no history).
     pub fn history_index(&self) -> Option<usize> {
         let last = self.history.len().checked_sub(1)?;

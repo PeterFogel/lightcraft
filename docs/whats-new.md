@@ -135,6 +135,16 @@
 - A raw LightCraft can't decode yet keeps its Preview only pill at the top of the loupe, and the Edit and Info panels
   no longer repeat the notice. Clicking the pill opens the explanation, the decoder's reason and Reload from Disk.
 
+### Fork: back to the original, in one click or one key
+- History ends in an Original row: a click loads the photo as imported, without edits, and puts it first in History as
+  a step of its own, so the edits stay listed to go back to (`history.original`; one undo returns).
+- The bottom bar has a Show Original button beside Before/After: the original in place of the edit, and a second click
+  shows the edit again. With the photo open, M does the same (the Masking panel keeps its icon); Y still lays them out
+  side by side.
+- Side by side, the Before side no longer shows the edited photo for a moment while its own render is on its way: a
+  small render of the Before settings stands in.
+- P or X on a photo that already carries that flag, or a click on the bottom bar's lit flag, clears it.
+
 ### Fork: the camera JPEG of a RAW+JPEG pair, one point away
 - In this fork, pairing is on by default (Settings ▸ Import). In the grid a pair's badge reads RAW+JPEG instead of a
   count; in the loupe a JPEG tag sits at the photo's bottom left, and while the pointer rests on it (or it has the

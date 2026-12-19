@@ -1548,6 +1548,20 @@ pub fn specs() -> Vec<CommandSpec> {
                 .ok_or_else(|| bad(c, "at the latest History step"))?;
             go_to_history_step(s, c, id, i)
         }),
+        // fork: the photo as imported, as the first History step (the History panel's bottom row)
+        cmd!(
+            "history.original",
+            "Go to Original",
+            [],
+            None,
+            "{} — loads the settings the photo had at import (no edits) and puts the History cursor on an Original step at the start of History, added when missing; later steps stay listed until a new edit",
+            has_active,
+            |s, _| {
+                let c = "history.original";
+                let id = active(s, c)?;
+                go_to_original(s, c, id)
+            }
+        ),
         // ---- interactions (slider drags, brush strokes)
         cmd!("develop.beginInteraction", "Begin Interaction", [], None, "{label}", has_active, |s, p| {
             s.begin_interaction(str_param(p, "label").unwrap_or("Edit"))?;
@@ -1575,6 +1589,42 @@ fn go_to_history_step(s: &mut Session, c: &str, id: PhotoId, i: usize) -> Result
     s.commit(
         &label,
         Op::Batch { ops: vec![Op::SetDevelop { id, settings: st.settings, label: label.clone(), edited }, Op::SetHistoryCursor { id, cursor }] },
+    )?;
+    ok()
+}
+
+/// fork: load the photo as imported and put the History cursor on an Original first step. The step
+/// is added when History doesn't start with it (with, when History is empty, a step holding the
+/// current settings to come back to); the oldest edit makes room at the History limit. One undo step.
+fn go_to_original(s: &mut Session, c: &str, id: PhotoId) -> Result<Value> {
+    use lightcraft_catalog::{HISTORY_LIMIT, HistoryStep, ORIGINAL_STEP};
+    let ph = s.catalog.photo(id).ok_or_else(|| bad(c, "no photo"))?;
+    if ph.history_starts_original() {
+        return go_to_history_step(s, c, id, 0);
+    }
+    let original = std::sync::Arc::new(ph.import_defaults());
+    let mut history = ph.history.clone();
+    if history.is_empty() {
+        if *ph.develop == *original {
+            return ok(); // as imported, with nothing to come back to
+        }
+        history.push(HistoryStep { label: "Current Settings".into(), settings: ph.develop.clone() });
+    }
+    history.insert(0, HistoryStep { label: ORIGINAL_STEP.into(), settings: original.clone() });
+    if history.len() > HISTORY_LIMIT {
+        history.remove(1);
+    }
+    let label = format!("History: {ORIGINAL_STEP}");
+    let edited = Some((s.clock)());
+    s.commit(
+        &label,
+        Op::Batch {
+            ops: vec![
+                Op::SetHistory { id, history },
+                Op::SetDevelop { id, settings: original, label: label.clone(), edited },
+                Op::SetHistoryCursor { id, cursor: Some(0) },
+            ],
+        },
     )?;
     ok()
 }

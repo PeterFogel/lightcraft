@@ -137,8 +137,15 @@ fn centre(app: &mut LightcraftApp, ui: &mut egui::Ui, full: Rect, from: f32, to:
         let icon = if on && f == Flag::Pick { Icon::FlagPickFilled } else { icon };
         paint(pill_ui.painter(), r.shrink(3.0), icon, c);
         if resp.clicked() {
-            let mut params = json!({"flag": match f { Flag::Pick => "pick", Flag::Reject => "reject", Flag::None => "none" }});
+            let mut params = json!({});
             crate::panels::compare::target_active(app, &mut params);
+            // fork: a second click on the flag a photo carries clears it
+            let f = crate::panels::compare::toggled_flag(app, &params, f);
+            params["flag"] = json!(match f {
+                Flag::Pick => "pick",
+                Flag::Reject => "reject",
+                Flag::None => "none",
+            });
             let _ = app.run("photo.flag", params);
         }
     }
@@ -198,6 +205,13 @@ fn right_side(app: &mut LightcraftApp, ui: &mut egui::Ui, full: Rect, compact_zo
             .clicked()
         {
             let _ = app.run("view.beforeAfter", json!({}));
+        }
+        // fork: the photo as it was, in place of the edited one (no side by side); again = back
+        let original = crate::shortcuts::show_original_key(&app.ui.settings.keymap)
+            .map_or_else(|| crate::i18n::tr("Show Original").to_string(), |sc| format!("{} ({sc})", crate::i18n::tr("Show Original")));
+        let on = app.ui.before_after == crate::state::BeforeAfter::Original;
+        if icon_button(&mut child, "showOriginal", Icon::Eye, vec2(30.0, 30.0), on, true, &original).clicked() {
+            let _ = app.run("view.showOriginal", json!({}));
         }
         if app.ui.view == ViewMode::Detail
             && icon_button(&mut child, "faceBoxes", Icon::FaceBox, vec2(30.0, 30.0), app.ui.face_boxes, true, "Face boxes").clicked()
