@@ -423,7 +423,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Apply Default Sharpening Masking",
             [],
             None,
-            "{ids?, all?: bool, value?: 0–100 (default: the Masking a new raw starts with, 60), dryRun?: bool} (default: the selection) — give the raws among the photos (all the library's with `all`) that are sharpened (Sharpening above 0) with Masking 0 the default Masking; a Masking someone set stays; one undo step → {changed, ids}",
+            "{ids?, all?: bool (the library's photos, not Recently Deleted unless includeDeleted), includeDeleted?: bool, value?: 0–100 (default: the Masking a new raw starts with, 60), dryRun?: bool} (default: the selection) — give the raws among the photos (all the library's with `all`) that are sharpened (Sharpening above 0) with Masking 0 the default Masking; a Masking someone set stays; one undo step → {changed, ids}",
             always,
             raw_sharpen_masking
         ),
@@ -437,8 +437,12 @@ pub(crate) fn raw_sharpen_masking(s: &mut Session, p: &Value) -> Result<Value> {
     if !(0.0..=100.0).contains(&value) {
         return Err(bad(ID, "`value` must be 0–100"));
     }
-    let ids: Vec<PhotoId> =
-        if p.get("all").and_then(Value::as_bool) == Some(true) { s.catalog.photos().map(|ph| ph.id).collect() } else { s.targets(p)? };
+    let ids: Vec<PhotoId> = if p.get("all").and_then(Value::as_bool) == Some(true) {
+        let deleted_too = p.get("includeDeleted").and_then(Value::as_bool) == Some(true);
+        s.catalog.photos().filter(|ph| deleted_too || !ph.deleted).map(|ph| ph.id).collect()
+    } else {
+        s.targets(p)?
+    };
     let mut changed = Vec::new();
     let mut ops: Vec<Op> = Vec::new();
     for id in ids {
@@ -494,13 +498,15 @@ mod tests {
         let own = add(MediaKind::Raw, 40.0, 20.0);
         let unsharpened = add(MediaKind::Raw, 0.0, 0.0);
         let jpeg = add(MediaKind::Image, 40.0, 0.0);
+        let gone = add(MediaKind::Raw, 40.0, 0.0);
+        s.catalog.apply(Op::SetDeleted { id: gone, deleted: true }).unwrap();
         let dry = s.execute("develop.rawSharpenMasking", &json!({"all": true, "dryRun": true})).unwrap();
         assert_eq!(dry["ids"], json!([plain.0]));
         let masking = |s: &Session, id| s.develop_of(id).unwrap().detail.sharpen_masking;
         assert_eq!(masking(&s, plain), 0.0, "a dry run changes nothing");
         s.execute("develop.rawSharpenMasking", &json!({"all": true})).unwrap();
         assert!(masking(&s, plain) > 0.0);
-        assert_eq!((masking(&s, own), masking(&s, unsharpened), masking(&s, jpeg)), (20.0, 0.0, 0.0));
+        assert_eq!((masking(&s, own), masking(&s, unsharpened), masking(&s, jpeg), masking(&s, gone)), (20.0, 0.0, 0.0, 0.0));
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(masking(&s, plain), 0.0, "one undo step");
         assert!(DevelopSettings::for_raw(5500.0, 0.0).detail.sharpen_masking > 0.0, "a new raw starts with it");
