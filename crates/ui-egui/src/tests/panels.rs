@@ -2657,6 +2657,22 @@ fn alt_while_dragging_an_edit_slider_shows_its_preview() {
     assert_eq!(view(&h), Overlay::None);
 }
 
+/// fork: dragging Sharpening's Masking slider shows where sharpening applies (white) without Alt;
+/// the other sliders still need Alt.
+#[test]
+fn dragging_the_sharpening_mask_shows_it_without_alt() {
+    use lightcraft_pipeline::Overlay;
+    let h = demo([1400.0, 900.0], json!({"view": "detail", "right": "edit"}));
+    let id = h.app.session.active().expect("active photo");
+    let d = (*h.app.session.develop_of(id).unwrap_or_default()).clone();
+    let mut h = h;
+    h.app.ui.alt_held = false;
+    h.app.ui.dragging_control = Some("detail.sharpenMasking".into());
+    assert_eq!(crate::panels::detail::view_overlay(&h.app, &d), Overlay::SharpenMask);
+    h.app.ui.dragging_control = Some("detail.sharpenAmount".into());
+    assert_eq!(crate::panels::detail::view_overlay(&h.app, &d), Overlay::None);
+}
+
 /// An album's context menu ▸ Import ▸ Import from Folder… (and Import Photos…, Import from Device)
 /// opens the import review with that album chosen; a folder row doesn't offer it, and an `album`
 /// the review can't offer (a folder, or an album deleted while the scan ran) leaves its album empty.

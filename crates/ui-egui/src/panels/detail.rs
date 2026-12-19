@@ -1344,9 +1344,11 @@ pub(crate) fn view_overlay(app: &LightcraftApp, d: &DevelopSettings) -> lightcra
     if app.ui.fullscreen {
         return Overlay::None;
     }
-    // Lightroom's temporary previews: clipping, greyscale, sharpening detail / mask
+    // Lightroom's temporary previews: clipping, greyscale, sharpening detail / mask (fork: the
+    // sharpening mask also without Alt, since that slider alone shows little on the photo)
+    let mask_drag = app.ui.dragging_control.as_deref() == Some("detail.sharpenMasking");
     if app.ui.right == RightPanel::Edit
-        && app.ui.alt_held
+        && (app.ui.alt_held || mask_drag)
         && let Some(o) = app.ui.dragging_control.as_deref().and_then(Overlay::for_control)
     {
         return o;

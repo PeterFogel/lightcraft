@@ -147,6 +147,8 @@
 - In Detail ↑ flags the photo a Pick and ↓ a Reject (again: cleared), and ←/→ step through the photos even after a
   slider was dragged or clicked: a slider selected with the pointer, or under it, leaves the arrows to the photo keys.
   A slider reached with Tab still takes ↑/↓.
+- Dragging Sharpening's Masking slider shows where sharpening applies, in black and white (white: sharpened), without
+  holding Option; the other sliders' previews still need Option.
 
 ### Fork: the camera JPEG of a RAW+JPEG pair, one point away
 - In this fork, pairing is on by default (Settings ▸ Import). In the grid a pair's badge reads RAW+JPEG instead of a
